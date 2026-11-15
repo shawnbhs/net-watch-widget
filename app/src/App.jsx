@@ -5,6 +5,7 @@ import { Card, CardHead, Cell, Figure, Pair, Pill, PrimaryButton, Row } from './
 import { Bar, pctTone } from './components/Bar.jsx'
 import { Ring } from './components/Ring.jsx'
 import { resetOf, resetLabel, usageTip } from './resetText.js'
+import { tabIpParts } from './tabIp.js'
 import { overNothing } from './passThrough.js'
 import { usageWindows, shownWindows, toggleWindow } from './usageWindows.js'
 import { IconButton, NetDot } from './components/Footer.jsx'
@@ -1927,7 +1928,8 @@ function TabAddress({ ip, column, copied }) {
   const text = live ? ip : '…'
   // data-tab-ip marks the press target for MiniBar's click handler; the
   // tint is the only feedback a copy gets on a strip this narrow.
-  const tip = copied ? 'Copied' : live ? 'Exit address · click to copy' : 'Exit address'
+  const tip = copied ? 'Copied' : live ? `${ip} · click to copy` : 'Exit address'
+  const { parts, sep } = live ? tabIpParts(text) : { parts: [text], sep: '' }
   const tone = copied ? 'text-accent-2' : 'text-ink-2 hover:text-accent-2'
 
   if (!column) {
@@ -1938,15 +1940,14 @@ function TabAddress({ ip, column, copied }) {
           + 'tabular-nums transition-colors ' + tone}
         title={tip}
       >
-        {text}
+        {parts.join(sep)}
       </span>
     )
   }
 
-  // Split on the dots rather than rendering them with the octets, because the
-  // separator is its own line here and a joined string cannot be centred a
-  // piece at a time.
-  const parts = live ? text.split('.') : [text]
+  // Split on the separator rather than rendering it with the pieces, because
+  // the separator is its own line here and a joined string cannot be centred
+  // a piece at a time.
   return (
     <span
       data-tab-ip=""
@@ -1956,7 +1957,7 @@ function TabAddress({ ip, column, copied }) {
     >
       {parts.map((part, i) => (
         <span key={`${part}-${i}`} className="block w-full text-center">
-          {i > 0 && <span className="block w-full text-center text-faint">.</span>}
+          {i > 0 && <span className="block w-full text-center text-faint">{sep}</span>}
           {part}
         </span>
       ))}

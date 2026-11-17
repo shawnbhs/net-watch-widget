@@ -23,41 +23,35 @@ def forbidden(*a, **k):
 
 
 class LoginClosure(unittest.TestCase):
-    def test_sidecar_gate_denies_even_with_allowed_geo(self):
+    def test_sidecar_gate_allows_only_verified_country(self):
+        calls = []
         core = types.SimpleNamespace(ai_vault_ready=lambda: True,
-            AI_LATCH={'blocked': False}, geo_verdict=lambda *a, **k: (True, 'US', 'ok'))
-        scope = functions('sidecar.py', {'_login_gate'}, core=core, _state={})
-        self.assertEqual(scope['_login_gate']('add'), ERROR)
+            AI_LATCH={'blocked': False},
+            geo_verdict=lambda *a, **k: (calls.append(k) or (True, 'US', 'ok')))
+        scope = functions('sidecar.py', {'_login_gate'}, core=core,
+                          _state={'ip': '8.8.8.8', 'code': 'US'})
+        self.assertEqual(scope['_login_gate']('add'), '')
+        self.assertTrue(calls[0]['force'])
+        for cc in ('IR', '?', 'US'):
+            core.geo_verdict = lambda *a, **k: (False, cc, 'blocked')
+            self.assertTrue(scope['_login_gate']('add'))
+        core.AI_LATCH = {'blocked': True, 'reason': 'country restriction'}
+        core.geo_verdict = forbidden
+        self.assertEqual(scope['_login_gate']('add'), 'country restriction')
 
     def test_sidecar_entry_denies_before_sandbox_or_account_read(self):
         events = []
         scope = functions('sidecar.py', {'_login_gate', 'isolated_login'},
             core=types.SimpleNamespace(ai_vault_ready=lambda: True, AI_LATCH={'blocked': False},
-                geo_verdict=lambda *a, **k: (True, 'US', 'ok'), _vault=types.SimpleNamespace(get_account=forbidden)),
+                geo_verdict=lambda *a, **k: (False, 'IR', 'blocked'),
+                _vault=types.SimpleNamespace(get_account=forbidden)),
             _state={}, _login_claim=lambda _: object(), _login_release=lambda: None,
             _login_api=forbidden, ai_accounts_emit=lambda **kw: events.append(kw),
             _login_progress=forbidden, _call=forbidden)
         for kwargs in ({}, {'account_id': 'existing'}):
             scope['isolated_login']('claude', **kwargs)
-        self.assertEqual([e.get('err') for e in events], [ERROR, ERROR])
-
-    def test_ailogin_launch_has_no_argv_override_bypass(self):
-        scope = functions('ailogin.py', {'launch_login'},
-            _slug=lambda p: p, provider_env_spec=lambda p: {},
-            subprocess=types.SimpleNamespace(Popen=forbidden),
-            assert_sandbox_path_safe=forbidden, login_command=forbidden)
-        box = types.SimpleNamespace(closed=False, provider='claude', dir='/unused')
-        for argv in (None, ['fake-cli'], ['wsl.exe', 'fake-cli']):
-            with self.subTest(argv=argv), self.assertRaisesRegex(RuntimeError, 'Automatic sign-in disabled'):
-                scope['launch_login']('claude', box, argv=argv)
-
-    def test_ailogin_capability_never_prepares_sandbox(self):
-        scope = functions('ailogin.py', {'isolated_login_supported'},
-            _slug=lambda p: p, _PROVIDER_ENV={'claude': {}, 'codex': {}}, _prov=None,
-            provider_env_spec=lambda p: {}, login_command=forbidden,
-            tempfile=types.SimpleNamespace(mkdtemp=forbidden))
-        for provider in ('claude', 'codex', 'unknown'):
-            self.assertFalse(scope['isolated_login_supported'](provider))
+        self.assertEqual(len(events), 2)
+        self.assertTrue(all(e.get('err') for e in events))
 
     def test_legacy_launch_denied(self):
         scope = functions('core.py', {'ai_login_launch'}, AI_LOGIN_CMD={'claude': 'fake-cli'},

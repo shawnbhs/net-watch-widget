@@ -2024,13 +2024,31 @@ def _kill_proc_tree(proc):
         pass
 
 
-AI_LOGIN_BLOCK_REASON = 'Automatic sign-in disabled: direct IPv4 non-Iran egress cannot be guaranteed for CLI/browser login. Import existing local credentials instead.'
-
-
 def _login_gate(where):
-    """A point-in-time geo verdict cannot contain an external CLI or browser."""
-    return AI_LOGIN_BLOCK_REASON
+    """Why this sign-in must not be attempted, or '' when it may be.
 
+    An authentication request is the single most visible thing a vendor sees
+    from an address, so the login path gets the same fail-closed geographic
+    verdict every other outbound path gets, checked here at the command
+    boundary. `core` may well check again inside its own capture function; a
+    redundant check costs one cached lookup and closes the window where a
+    request escapes because the two files disagreed about whose job it was.
+    """
+    if not core.ai_vault_ready():
+        return "account vault unavailable (%s)" % where
+    try:
+        if core.AI_LATCH["blocked"]:
+            return core.AI_LATCH["reason"] or "blocked"
+    except Exception:
+        pass
+    try:
+        ok, cc, why = core.geo_verdict(_state.get("ip"), _state.get("code"),
+                                       force=True)
+    except Exception as exc:
+        return "geo check failed (%s)" % type(exc).__name__
+    if not ok:
+        return "VPN required" if cc == "IR" else "VPN required (%s)" % why
+    return ""
 
 
 def _login_claim(what):

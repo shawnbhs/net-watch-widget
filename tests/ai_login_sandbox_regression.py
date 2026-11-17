@@ -74,7 +74,6 @@ import tempfile
 import time
 import traceback
 import urllib.request
-from unittest.mock import patch
 
 REPO_ROOT = os.path.dirname(os.path.abspath(os.path.dirname(__file__)))
 
@@ -1746,54 +1745,6 @@ def z06_no_sandbox_left_behind():
     return True, "no sandbox directory survived the run"
 
 
-def t_launch_denial_replaces_retired_child_scenarios():
-    """Fail if login returns, changes denial, or tries any subprocess spawn.
-
-    Legacy child/capture scenarios below remain dormant documentation, not
-    coverage claims. Denial replaces them; z06 still independently checks leaks.
-    """
-    reason = ("Automatic sign-in disabled: direct IPv4 non-Iran egress cannot "
-              "be guaranteed for CLI/browser login. Import existing local "
-              "credentials instead.")
-    scenarios = (
-        ("03 child environment", ("ok",)),
-        ("03b resolved home", ("ok",)),
-        ("05 successful capture", ("ok",)),
-        ("07 CLI error", ("error",)),
-        ("08 child killed with credential", ("hang",)),
-        ("09 timeout", ("hang",)),
-        ("09b timeout then kill", ("hang",)),
-        ("10 cancel/error/timeout reasons", ("cancel", "error", "hang")),
-        ("z06 orphan cleanup after refused launch", ("ok",)),
-    )
-    attempts = 0
-    for intent, modes in scenarios:
-        for mode in modes:
-            box = new_sandbox()
-            d, cp = h_dir(box), h_cred(box)
-            try:
-                # Synthetic credential must be removed even when launch refuses.
-                os.makedirs(os.path.dirname(cp), exist_ok=True)
-                with open(cp, "w", encoding="utf-8") as fh:
-                    json.dump(codex_cred(ACCT_A), fh)
-                with patch.object(subprocess, "Popen",
-                                  side_effect=AssertionError("login tried subprocess")) as spawn:
-                    try:
-                        call_launch(PROVIDER, box, probe_argv(mode, cp))
-                    except RuntimeError as exc:
-                        assert str(exc) == reason, intent + ": wrong denial"
-                    else:
-                        raise AssertionError(intent + ": launch did not refuse")
-                    assert spawn.call_count == 0, intent + ": subprocess attempted"
-                attempts += 1
-            finally:
-                call_teardown(box)
-                assert not os.path.exists(cp), intent + ": credential survived"
-                assert not os.path.exists(d), intent + ": sandbox survived"
-    return True, "%d retired intents, %d denied launches; zero subprocess; finally teardown" % (
-        len(scenarios), attempts)
-
-
 # ===========================================================================
 TESTS = [
     ("s01 harness: child process honours a home override", s01_probe_child_honours_home_override),
@@ -1805,9 +1756,16 @@ TESTS = [
 
     ("01 sandbox in temp space, not repo, not a config dir", t01_sandbox_in_temp_not_repo_not_config),
     ("02 sandbox permissions are restrictive", t02_sandbox_permissions_restrictive),
-    ("03-10/z06 fail-closed denial replaces retired child scenarios", t_launch_denial_replaces_retired_child_scenarios),
+    ("03 env overrides reach a REAL child process", t03_env_overrides_reach_a_real_child),
+    ("03b child RESOLVES ~ inside the sandbox", t03b_child_resolves_home_inside_the_sandbox),
     ("04 expected credential path is inside the sandbox", t04_expected_cred_path_inside_sandbox),
+    ("05 successful capture returns the credential", t05_successful_capture_returns_cred_from_sandbox),
     ("06 teardown removes the sandbox and the credential", t06_teardown_removes_sandbox_and_credential),
+    ("07 teardown still happens after a CLI error", t07_teardown_after_cli_error),
+    ("08 teardown still happens after the child is killed", t08_teardown_after_child_killed),
+    ("09 teardown still happens after a timeout", t09_teardown_after_timeout),
+    ("09b timeout + kill leaves nothing on disk", t09b_teardown_after_timeout_then_kill),
+    ("10 cancel / cli-error / timeout stay distinct", t10_three_failure_reasons_stay_distinct),
     ("11 duplicate: same account twice -> same", t11_duplicate_same_account_twice),
     ("12 duplicate: two different accounts -> new", t12_duplicate_two_different_accounts),
     ("13 duplicate: identity survives token rotation", t13_duplicate_survives_token_rotation),

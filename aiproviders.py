@@ -27,16 +27,18 @@ because the next person to look will be looking here.
 
 Everything here is synchronous and has no schedule of its own. The caller
 decides when a request happens, which is what keeps core.py's fail-closed geo
-gate in charge: on a blocked egress the gate simply never calls in.
+gate in charge. The AI transport also checks each individual request.
 
 Standard library only -- the sidecar's single third-party dependency is psutil
 and it stays that way.
 """
 
 import base64
+import datetime
 import email.utils
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -125,6 +127,10 @@ KIMI_USAGE = "https://api.kimi.com/coding/v1/usages"
 # good. resetsAt is nullable in that envelope, which is handled rather than
 # assumed away.
 CLINE_USAGE = "https://api.cline.bot/api/v1/users/me/plan/usage-limits"
+# Subscription-date reads (third-party-verified shapes, never live-tested):
+# ChatGPT subscriptions record and the ClinePass personal plan.
+CODEX_SUBSCRIPTIONS = "https://chatgpt.com/backend-api/subscriptions"
+CLINE_PLAN = "https://api.cline.bot/api/v1/users/me/plan"
 
 NOT_SUPPORTED = "not supported yet"
 
@@ -223,32 +229,11 @@ def _http_json_h(url, headers, data=None, timeout=HTTP_TIMEOUT):
     there was no response; it exists so a 429's Retry-After can be honoured.
     """
     try:
-        req = urllib.request.Request(
-            url, data=data, method="POST" if data is not None else "GET",
-            headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            hdrs = resp.headers or {}
-            raw = resp.read().decode("utf-8", "replace")
-            try:
-                return resp.status, json.loads(raw), raw, hdrs
-            except Exception:
-                return resp.status, None, raw, hdrs
-    except urllib.error.HTTPError as e:
-        hdrs = e.headers or {}
-        try:
-            raw = e.read().decode("utf-8", "replace")
-        except Exception:
-            raw = ""
-        try:
-            return e.code, json.loads(raw), raw, hdrs
-        except Exception:
-            return e.code, None, raw, hdrs
-    except Exception as e:
-        # Body carries the exception TYPE only. The URL and headers are in
-        # scope here and headers hold a bearer token; str(e) on some socket
-        # errors echoes request context, so nothing but the class name is
-        # allowed out.
-        return 0, None, type(e).__name__, {}
+        import aitransport
+        return aitransport.ai_request(
+            "POST" if data is not None else "GET", url, headers, data, timeout)
+    except Exception as exc:
+        return 0, None, type(exc).__name__, {}
 
 
 # Headers of the last _http_json response on THIS thread. _http_json keeps
@@ -362,7 +347,7 @@ def _failure_flags(st, raw, hdrs):
     asking again on its next tick.
     """
     if st == 0:
-        return {"offline": True}
+        return {"offline": True, **({"transport_denied": True} if raw == "geo_blocked" else {})}
     flags = {}
     if st == 429:
         flags["rate_limited"] = True
@@ -385,7 +370,7 @@ _DEAD_MARKERS = ("expired", "invalid_grant", "revoked")
 
 
 def _classify(status, raw):
-    """Turn a failed refresh into one of exactly three honest reasons.
+    """Classify refresh failure; provider region refusals stay distinct.
 
     This is the bug the whole multi-account rework exists to fix, so it is
     spelled out rather than collapsed into a one-liner:
@@ -393,6 +378,8 @@ def _classify(status, raw):
       'login expired'  -- 400/401 AND the body names the grant as expired,
                           invalid or revoked. Only a refusal of the grant
                           itself proves the login is gone.
+      'geo_blocked'    -- provider 403/451 naming a country/region refusal.
+                          Caller must latch and stop, even with valid access.
       'offline'        -- status 0. The request never reached the provider,
                           which says NOTHING about the credential. Calling
                           this "login expired" sends the user off to redo an
@@ -408,6 +395,8 @@ def _classify(status, raw):
     """
     if status == 0:
         return "offline"
+    if _is_geo_block(status, raw):
+        return "geo_blocked"  # provider region refusal: caller latches
     body = (raw or "").lower()
     if status in (400, 401) and any(k in body for k in _DEAD_MARKERS):
         return "login expired"
@@ -1677,6 +1666,295 @@ _ADAPTERS = {
 }
 
 
+# ── subscription dates ──────────────────────────────────────────────────────
+# A plan date is a billing fact. Token expiry, quota resets and account
+# creation are NOT plan dates and never feed this path. Every result carries
+# fixed strings only, so nothing from a credential or a response body leaks.
+_SUB_MIN_TS = 946684800      # 2000-01-01: anything earlier is garbage
+_SUB_MAX_TS = 4102444800     # 2100-01-01: anything later is garbage (or ms)
+_SUB_NONE = "none"
+_SUB_CODEX = "codex:backend-api/subscriptions"
+_SUB_CLINE = "cline:users/me/plan"
+
+
+def _subscription_ts(v):
+    """UNIX seconds from finite seconds or a timezone-aware ISO string.
+
+    Date-only and naive strings are refused: without an offset the instant
+    is a guess. Bools, NaN/inf and out-of-range numbers (milliseconds land
+    here) are refused too. None on anything doubtful.
+    """
+    if isinstance(v, (int, float)):  # bool lands below _SUB_MIN_TS
+        secs = float(v)
+    elif isinstance(v, str) and "T" in v:
+        try:
+            dt = datetime.datetime.fromisoformat(
+                v.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is None or dt.utcoffset() is None:
+            return None
+        secs = dt.timestamp()
+    else:
+        return None
+    if not math.isfinite(secs) or not _SUB_MIN_TS <= secs <= _SUB_MAX_TS:
+        return None
+    return int(secs)
+
+
+def _sub_result(source, note=None, event=None, at=None):
+    if event is None or at is None:
+        return {"status": "unknown", "event": None, "at": None,
+                "source": source, "note": note}
+    return {"status": "known", "event": event, "at": at,
+            "source": source, "note": note}
+
+
+def _sub_http_failure(source, st, parsed, raw, hdrs):
+    """Unknown + the same scheduler flags usage failures carry, or None."""
+    if st == 0:
+        note = "offline"
+    elif st == 429:
+        note = "rate limited"
+    elif st in (401, 403):
+        note = "token rejected"
+    elif st != 200 or not isinstance(parsed, dict):
+        note = "http error"
+    else:
+        return None
+    out = _sub_result(source, note)
+    out.update(_failure_flags(st, raw, hdrs or {}))
+    return out
+
+
+def _codex_subscription(cred):
+    """ChatGPT plan date for THIS credential's own account only.
+
+    active_until is a renewal when will_renew is exactly True and an end of
+    access when exactly False; any other will_renew leaves only the weaker
+    'period_end' claim. A record naming another account is discarded, and a
+    list of records is never picked from.
+    """
+    t = _codex_tokens(cred) or {}
+    tok = _token(t, "access_token")
+    acct = _token(t, "account_id")
+    if not tok or not acct:
+        return _sub_result(_SUB_CODEX, "no credential")
+    url = CODEX_SUBSCRIPTIONS + "?" + urllib.parse.urlencode(
+        {"account_id": acct})
+    st, p, raw, hdrs = _request(url, {
+        "Authorization": "Bearer " + tok,
+        "chatgpt-account-id": acct,
+        "originator": "codex_cli_rs",
+        "User-Agent": CODEX_UA,
+        "Accept": "application/json",
+        "Origin": "https://chatgpt.com",
+        "Referer": "https://chatgpt.com/",
+    })
+    fail = _sub_http_failure(_SUB_CODEX, st, p, raw, hdrs)
+    if fail:
+        return fail
+    if "account_id" in p and p.get("account_id") != acct:
+        return _sub_result(_SUB_CODEX, "account mismatch")
+    at = _subscription_ts(p.get("active_until"))
+    if at is None:
+        return _sub_result(_SUB_CODEX, "no date")
+    renew = p.get("will_renew")
+    event = ("renews" if renew is True else
+             "ends" if renew is False else "period_end")
+    return _sub_result(_SUB_CODEX, event=event, at=at)
+
+
+def _cline_subscription(cred):
+    """ClinePass scheduled cancelAt ends access; canceledAt only records action.
+
+    Otherwise currentPeriodEnd is a period boundary, not proven auto-renewal.
+    Source: Cline UserCurrentPlan, revision 146894b6 (R2 evidence).
+    """
+    o = _vendor_cred(cred, "cline")
+    tok = _token(o, "token", "access_token", "accessToken", "apiKey")
+    if not tok:
+        return _sub_result(_SUB_CLINE, "no credential")
+    st, p, raw, hdrs = _request(CLINE_PLAN, {
+        "Authorization": "Bearer " + tok,
+        "Accept": "application/json",
+        "User-Agent": WIDGET_UA,
+    })
+    fail = _sub_http_failure(_SUB_CLINE, st, p, raw, hdrs)
+    if fail:
+        return fail
+    data = p.get("data")
+    if p.get("success") is False or not isinstance(data, dict):
+        return _sub_result(_SUB_CLINE, "unrecognised response")
+    cancel = data.get("cancelAt")
+    at = _subscription_ts(cancel if cancel is not None else
+                          data.get("currentPeriodEnd"))
+    if at is None:
+        return _sub_result(_SUB_CLINE, "no date")
+    return _sub_result(_SUB_CLINE, event="ends" if cancel is not None else
+                       "period_end", at=at)
+
+
+# Public-code evidence only, not verified against this user's accounts. See
+# R2-windsurf-kimi-glm.md and R-replit-railway.md in the research reports.
+_GLM_SUBSCRIPTIONS = {
+    "global": "https://api.z.ai/api/biz/subscription/list",
+    "cn": "https://open.bigmodel.cn/api/biz/subscription/list",
+}
+_RAILWAY_BILLING = "https://backboard.railway.com/graphql/v2"
+_RAILWAY_SUB_QUERY = """query SubscriptionClock($workspaceId: String!) {
+  workspace(workspaceId: $workspaceId) {
+    id
+    customer {
+      state
+      billingPeriod { start end }
+      subscriptions { nextInvoiceDate cancelAt cancelAtPeriodEnd status }
+    }
+  }
+}"""
+
+
+def _cognition_subscription(cred, pid, wrappers):
+    """Read genuine userStatus.planStatus.planEnd, never quota-reset fallback.
+
+    The IDE key itself scopes this RPC to one account. No local database,
+    loopback RPC, browser token or alternate host is probed on failure.
+    """
+    source = pid + ":GetUserStatus/planEnd"
+    o = _vendor_cred(cred, *wrappers)
+    key = _token(o, "apiKey", "api_key", "token", "access_token", "accessToken")
+    if not key:
+        return _sub_result(source, "no credential")
+    body = json.dumps({"metadata": {
+        "apiKey": key, "ideName": pid, "ideVersion": "1.0.0",
+        "extensionName": pid, "extensionVersion": "1.0.0", "locale": "en",
+    }}).encode()
+    st, p, raw, hdrs = _request(COGNITION_STATUS, {
+        "Content-Type": "application/json", "Connect-Protocol-Version": "1",
+        "Accept": "application/json", "User-Agent": WIDGET_UA,
+    }, data=body)
+    fail = _sub_http_failure(source, st, p, raw, hdrs)
+    if fail:
+        return fail
+    ps = _dict(_dict(p.get("userStatus")).get("planStatus"))
+    at = _subscription_ts(ps.get("planEnd"))
+    if at is None:
+        return _sub_result(source, "no date")
+    return _sub_result(source, event="period_end", at=at, note="plan period")
+
+
+def _glm_subscription(cred):
+    """Coding-plan key; one unambiguous current record, no guessed timezone.
+
+    region and customerId are optional local binding metadata. Region must
+    select a fixed evidenced host, never an arbitrary credential-supplied URL.
+    OpenTokenUsage's subscription/list sample uses data[], numeric autoRenew,
+    date-only nextRenewTime, and a timezone-less valid range. Those do not
+    establish an instant: day evidence stays unknown for the seconds clock.
+    """
+    source = "glm:subscription/list"
+    o = _vendor_cred(cred, "glm", "zai")
+    key = _token(o, "apiKey", "api_key", "token", "access_token", "accessToken")
+    region = _dict(o).get("region", "global")
+    if not key or not isinstance(region, str) or region not in _GLM_SUBSCRIPTIONS:
+        return _sub_result(source, "no credential" if not key else "unknown region")
+    st, p, raw, hdrs = _request(_GLM_SUBSCRIPTIONS[region], {
+        "Authorization": "Bearer " + key, "Accept": "application/json",
+        "User-Agent": WIDGET_UA,
+    })
+    fail = _sub_http_failure(source, st, p, raw, hdrs)
+    if fail:
+        return fail
+    records = p.get("data")
+    if (p.get("success") is False or p.get("code", 200) != 200 or
+            not isinstance(records, list) or len(records) != 1 or
+            not isinstance(records[0], dict)):
+        return _sub_result(source, "unrecognised response")
+    record = records[0]
+    if record.get("status") != "VALID" or record.get("inCurrentPeriod") is not True:
+        return _sub_result(source, "no current plan")
+    customer = _token(o, "customerId")
+    if customer and "customerId" in record and record["customerId"] != customer:
+        return _sub_result(source, "account mismatch")
+    renew = record.get("autoRenew")
+    event = "period_end"
+    if type(renew) is int and renew in (0, 1):
+        event = "ends" if renew == 0 else "renews"
+    if record.get("paymentType") == "WAIT_PAY" and event == "renews":
+        event = "period_end"
+    value = record.get("nextRenewTime")
+    at = _subscription_ts(value)
+    if at is not None:
+        return _sub_result(source, event=event, at=at)
+    # Preserve precision without inventing midnight, timezone or paid access.
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            day = datetime.date.fromisoformat(value)
+        except ValueError:
+            return _sub_result(source, "no date")
+        if day.isoformat() == value and 2000 <= day.year < 2100:
+            out = _sub_result(source, "date only")
+            out["day"] = {"date": value, "event": event}
+            return out
+    return _sub_result(source, "no precise date")
+
+
+def _railway_subscription(cred):
+    """Workspace-bound billing query; project tokens never substituted.
+
+    The snapshot's nextInvoiceDate is invoice timing, not access expiry or
+    guaranteed renewal. It is a weaker period marker with an explicit note.
+    Multiple subscriptions are ambiguous and must not be picked by order.
+    """
+    source = "railway:workspace/customer"
+    o = _vendor_cred(cred, "railway")
+    tok = _token(o, "token", "access_token", "apiKey")
+    workspace = _token(o, "workspace_id")
+    if not tok or not workspace:
+        return _sub_result(source, "no credential")
+    st, p, raw, hdrs = _request(_RAILWAY_BILLING, {
+        "Authorization": "Bearer " + tok, "Content-Type": "application/json",
+        "Accept": "application/json", "User-Agent": WIDGET_UA,
+    }, data=json.dumps({"query": _RAILWAY_SUB_QUERY,
+                        "variables": {"workspaceId": workspace}}).encode())
+    fail = _sub_http_failure(source, st, p, raw, hdrs)
+    if fail:
+        return fail
+    w = _dict(_dict(p.get("data")).get("workspace"))
+    if p.get("errors") or w.get("id") != workspace:
+        return _sub_result(source, "workspace response rejected")
+    customer = _dict(w.get("customer"))
+    if customer.get("state") not in (None, "ACTIVE", "CANCELLED"):
+        return _sub_result(source, "billing state unavailable")
+    subs = customer.get("subscriptions")
+    if not isinstance(subs, list) or len(subs) > 1 or (subs and not isinstance(subs[0], dict)):
+        return _sub_result(source, "ambiguous subscription")
+    sub = subs[0] if subs else {}
+    end = _dict(customer.get("billingPeriod")).get("end")
+    cancel = sub.get("cancelAt")
+    if cancel is not None or sub.get("cancelAtPeriodEnd") is True:
+        event, at = "ends", _subscription_ts(cancel if cancel is not None else end)
+        note = "scheduled cancellation"
+    elif _subscription_ts(end) is not None:
+        event, at, note = "period_end", _subscription_ts(end), "billing period"
+    else:
+        event, note = "period_end", "next invoice"
+        at = _subscription_ts(sub.get("nextInvoiceDate"))
+    if at is None:
+        return _sub_result(source, "no date")
+    return _sub_result(source, event=event, at=at, note=note)
+
+
+# Kimi CLI auth is not a Kimi web membership session. No verified matching
+# credential source here; do not send CLI tokens to the browser membership RPC.
+_SUB_ADAPTERS = {
+    "codex": _codex_subscription, "cline": _cline_subscription,
+    "glm": _glm_subscription, "railway": _railway_subscription,
+    "windsurf": lambda c: _cognition_subscription(c, "windsurf", ("windsurf", "codeium")),
+    "devin": lambda c: _cognition_subscription(c, "devin", ("devin", "cognition")),
+}
+
+
 # ── public dispatch ───────────────────────────────────────────────────────────
 def fetch_usage(provider_id, cred):
     """Always a dict, never an exception.
@@ -1717,3 +1995,32 @@ def refresh_cred(provider_id, cred):
         return new, why
     except Exception as e:
         return None, "adapter error (%s)" % type(e).__name__
+
+
+def fetch_subscription(provider_id, cred):
+    """Plan date for one account. Always a dict, never an exception.
+
+    {status: 'known'|'unknown', event: 'ends'|'renews'|'period_end'|None,
+     at: UNIX seconds|None, source: fixed label, note: fixed label|None}
+    plus, on a failed request, the scheduler flags fetch_usage carries
+    (offline, rate_limited + retry_after, blocked_html, geo_blocked).
+    At most ONE request; providers without a researched source send none.
+    All requests use the existing guarded transport. Caller owns cadence and
+    holds; no retry, auth refresh, browser or alternate-host fallback here.
+    Optional day={date: YYYY-MM-DD, event: ...} preserves date-only evidence
+    while status stays unknown and at stays None (never a seconds countdown).
+    """
+    if not isinstance(provider_id, str):
+        return _sub_result(_SUB_NONE, "unknown provider")
+    ad = _SUB_ADAPTERS.get(provider_id)
+    if ad is None:
+        if provider_id == "claude":
+            return _sub_result(_SUB_NONE, "no oauth billing source")
+        return _sub_result(_SUB_NONE, "not supported" if provider_id in _BY_ID
+                           else "unknown provider")
+    try:
+        out = ad(cred)
+        return out if isinstance(out, dict) else _sub_result(
+            _SUB_NONE, "bad adapter result")
+    except Exception:
+        return _sub_result(_SUB_NONE, "adapter error")

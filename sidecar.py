@@ -148,6 +148,7 @@ def _geo_invalidate():
 
 def refresh_once():
     """One public-IP / ping / route cycle, mirroring IPBar._do_refresh."""
+    core.ai_revoke_egress()
     res = {}
 
     def _i():  res["ip"] = core.fetch_ip()
@@ -174,6 +175,7 @@ def refresh_once():
 
     f1, n1, c1 = core.clabel(cc, nip)
     f2, n2, c2 = core.clabel(cc, nip2)
+    core.ai_set_egress(nip, c1)  # failed discovery revokes transport authority too
 
     # An IP change is worth a log line and a toast exactly once, and only when
     # we had a previous reading to compare against -- the first cycle after
@@ -240,6 +242,7 @@ def net_loop():
         try:
             refresh_once()
         except Exception as exc:
+            core.ai_revoke_egress()
             emit("error", where="net", err=str(exc))
         # Wake early on a manual refresh rather than sleeping the full cycle.
         _refresh_now.wait(core.REFRESH)
@@ -702,7 +705,7 @@ def ai_tick(last_manual, manual):
     # they are discarded rather than displayed. The requests were still made
     # and counted, and aipolicy has already recorded each one per key.
     ai_cache_mark()
-    ok2, _, _ = core.geo_verdict(force=True)
+    ok2, _, _ = core.geo_verdict(_state.get("ip"), _state.get("code"), force=True)
     if not ok2:
         emit("ai", off=True, reason="VPN required")
         return 90, last_manual
@@ -2021,31 +2024,13 @@ def _kill_proc_tree(proc):
         pass
 
 
-def _login_gate(where):
-    """Why this sign-in must not be attempted, or '' when it may be.
+AI_LOGIN_BLOCK_REASON = 'Automatic sign-in disabled: direct IPv4 non-Iran egress cannot be guaranteed for CLI/browser login. Import existing local credentials instead.'
 
-    An authentication request is the single most visible thing a vendor sees
-    from an address, so the login path gets the same fail-closed geographic
-    verdict every other outbound path gets, checked here at the command
-    boundary. `core` may well check again inside its own capture function; a
-    redundant check costs one cached lookup and closes the window where a
-    request escapes because the two files disagreed about whose job it was.
-    """
-    if not core.ai_vault_ready():
-        return "account vault unavailable (%s)" % where
-    try:
-        if core.AI_LATCH["blocked"]:
-            return core.AI_LATCH["reason"] or "blocked"
-    except Exception:
-        pass
-    try:
-        ok, cc, why = core.geo_verdict(_state.get("ip"), _state.get("code"),
-                                       force=True)
-    except Exception as exc:
-        return "geo check failed (%s)" % type(exc).__name__
-    if not ok:
-        return "VPN required" if cc == "IR" else "VPN required (%s)" % why
-    return ""
+
+def _login_gate(where):
+    """A point-in-time geo verdict cannot contain an external CLI or browser."""
+    return AI_LOGIN_BLOCK_REASON
+
 
 
 def _login_claim(what):
@@ -2421,7 +2406,8 @@ def handle(cmd):
     elif name == "copy":
         core.clip(cmd.get("text", ""))
     elif name == "open":
-        core.ourl(cmd.get("url", ""))
+        # Renderer lookups are validated in Electron; stdin must not bypass it.
+        emit("error", where="open", err="external open is only supported by the Electron lookup handler")
     elif name == "ai_login":
         # The card's "login expired" click used to call the CLI launcher
         # directly, which was both ungated and aimed at the shared credential

@@ -1593,11 +1593,13 @@ function miniAiReading(ai, target) {
   // `stale` is the backend's freshness flag; `held` only says a hold is on.
   const held = Boolean(row?.stale || (row?.error && row?.held))
   const usable = u && (!row.error || held)
-  let note = 'no reading yet'
+  const windows = usable ? usageWindows(u) : []
+  // A held real reading with no stated reason is waiting on a poll, not absent.
+  let note = windows.length ? 'awaiting refresh' : 'no reading yet'
   if (!row) note = 'no account added'
   else if (row.needs_login) note = 'login expired'
   else if (row.error) note = String(row.error).startsWith('LOGIN_EXPIRED') ? 'login expired' : String(row.error)
-  return { windows: usable ? usageWindows(u) : [], held, note }
+  return { windows, held, note }
 }
 
 function MiniCheck({ on, color, disabled }) {

@@ -2269,13 +2269,15 @@ def reg_repoint():
 # receive a public IP address, which the network path already knows; their
 # answers feed display fields, never the geo gate's decision to send anything.
 _ALLOWED_SCHEMES = ("http", "https")
+# Geo evidence must not describe an env/OS proxy while AI connects directly.
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _urlopen(req, timeout):
     url = req.full_url if hasattr(req, "full_url") else str(req)
     if urllib.parse.urlparse(url).scheme not in _ALLOWED_SCHEMES:
         raise ValueError("refusing non-http(s) URL")
-    return urllib.request.urlopen(req, timeout=timeout)  # noqa: S310 - scheme checked above
+    return _NO_PROXY_OPENER.open(req, timeout=timeout)  # noqa: S310 - scheme checked above
 
 
 def jget(url,t=6):
@@ -2665,7 +2667,7 @@ AI_POLL_BASE    = ai_interval("codex")    # fastest scheduled interval
 AI_POLL_JITTER  = aipolicy.JITTER
 AI_POLL_MIN     = aipolicy.MANUAL_MIN     # manual-refresh floor
 AI_FAIL_BACKOFF = aipolicy.ERROR_CAP      # generic error backoff cap
-AI_GEO_TTL      = 120      # geo verdict cache (seconds)
+AI_GEO_TTL      = 90      # geo verdict cache (seconds)
 AI_HTTP_TIMEOUT = 20
 
 # Refresh a token this long BEFORE it expires rather than waiting for it to
@@ -2726,6 +2728,42 @@ _geo = {"ts": 0.0, "ok": False, "cc": "?", "why": "not checked",
 _geo_lock = threading.Lock()
 _GEO_NO_IP = ("?", "Error", "", "\u2026")
 AI_LATCH = {"blocked": False, "reason": ""}   # hard tripwire, never auto-clears
+_AI_EGRESS = {}  # current sidecar observation; failure revokes even if UI keeps old IP
+
+
+def ai_set_egress(ip, cc):
+    """Update observed route identity without granting permission by itself."""
+    with _geo_lock:
+        _AI_EGRESS.update(ip=ip, cc=cc, ts=time.time(),
+                          gen=_AI_EGRESS.get("gen", 0) + 1)
+
+
+def ai_revoke_egress():
+    """Invalidate in-flight requests before discovery starts, even on same IP."""
+    with _geo_lock:
+        gen = _AI_EGRESS.get("gen", 0) + 1
+        _AI_EGRESS.clear()
+        _AI_EGRESS["gen"] = gen
+
+
+def _ai_egress_verdict():
+    with _geo_lock:
+        current = dict(_AI_EGRESS)
+        verdict = dict(_geo)
+    cc = current.get("cc")
+    fresh = (0 <= time.time() - current.get("ts", 0) <= REFRESH + 2
+             and 0 <= time.time() - verdict.get("ts", 0) <= AI_GEO_TTL)
+    return dict(ok=verdict.get("ok") is True and fresh
+                   and verdict.get("known_cc") == cc,
+                cc=verdict.get("cc"), ip=verdict.get("ip"),
+                current_ip=current.get("ip"), ts=current.get("ts", 0),
+                gen=current.get("gen"),
+                iran=is_iran(current.get("ip")), blocked=bool(AI_LATCH["blocked"]))
+
+
+import aitransport as _ai_transport
+_ai_transport.register_geo_provider(_ai_egress_verdict)
+
 
 
 def _trace_cc(url, timeout=6):
@@ -2761,6 +2799,13 @@ def _geo_local_block(known_ip, known_cc):
         return "IR", "ip in Iranian range"
     if known_cc and str(known_cc).upper() == "IR":
         return "IR", "geoip says IR"
+    try:
+        ipaddress.IPv4Address(known_ip)
+    except (ValueError, TypeError):
+        return "?", "verified IPv4 required"
+    if (not isinstance(known_cc, str) or len(known_cc) != 2
+            or not known_cc.isascii() or not known_cc.isalpha()):
+        return "?", "verified country required"
     return None
 
 
@@ -2812,10 +2857,12 @@ def geo_verdict(known_ip=None, known_cc=None, force=False):
             loc = _trace_cc("https://one.one.one.one/cdn-cgi/trace")
         if loc is None:
             ok, cc, why = False, "?", "geo check failed"      # fail closed
+        elif not isinstance(loc, str) or len(loc) != 2 or not loc.isascii() or not loc.isalpha():
+            ok, cc, why = False, "?", "invalid trace country"
         elif loc == "IR":
             ok, cc, why = False, "IR", "cloudflare says IR"
         elif not known_cc or known_cc in ("?", ""):
-            ok, cc, why = True, loc, "cloudflare only"
+            ok, cc, why = False, loc, "verified country required"
         elif known_cc.upper() != loc:
             # split tunnel / disagreement -> refuse
             ok, cc, why = False, loc, "geo mismatch %s/%s" % (known_cc.upper(), loc)
@@ -2934,27 +2981,11 @@ def _http_json_headers(url, headers, data=None, timeout=AI_HTTP_TIMEOUT):
     transport failure is status 0 with empty headers.
     """
     try:
-        req = urllib.request.Request(
-            url, data=data, method="POST" if data else "GET", headers=headers)
-        with _urlopen(req, timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            hdrs = _header_dict(resp.headers)
-            try:
-                return resp.status, json.loads(raw), raw, hdrs
-            except Exception:
-                return resp.status, None, raw, hdrs
-    except urllib.error.HTTPError as e:
-        try:
-            raw = e.read().decode("utf-8", "replace")
-        except Exception:
-            raw = ""
-        hdrs = _header_dict(e.headers)
-        try:
-            return e.code, json.loads(raw), raw, hdrs
-        except Exception:
-            return e.code, None, raw, hdrs
-    except Exception as e:
-        return 0, None, "%s: %s" % (type(e).__name__, e), {}
+        import aitransport
+        return aitransport.ai_request(
+            "POST" if data is not None else "GET", url, headers, data, timeout)
+    except Exception as exc:
+        return 0, None, type(exc).__name__, {}
 
 
 def _http_json(url, headers, data=None, timeout=AI_HTTP_TIMEOUT):
@@ -2983,7 +3014,8 @@ def _usage_failure(st, raw, hdrs):
                 "retry_after": aipolicy.parse_retry_after(
                     (hdrs or {}).get("retry-after"))}
     if st == 0:
-        return {"err": "http 0", "offline": True}
+        return {"err": "http 0", "offline": True,
+                **({"transport_denied": True} if raw == "geo_blocked" else {})}
     if st == 403 and _is_html_challenge(raw):
         return {"err": "http 403", "blocked_html": True}
     return None
@@ -3040,6 +3072,9 @@ def _claude_token(lead=AI_REFRESH_LEAD):
     # failure (st == 0: no route, DNS, a dropped tunnel) says nothing about the
     # credential, and calling that "login expired" sends the user off to redo a
     # login that was never broken.
+    if st in (403, 451) and _geo_blocked_body(st, raw):
+        AI_LATCH.update(blocked=True, reason="Anthropic geo-block")
+        return None, "geo_blocked"
     if st == 0:
         return None, "offline (%s)" % (raw or "")[:40]
     if st in (400, 401) and any(k in (raw or "").lower()
@@ -3055,6 +3090,8 @@ _TOKEN_429 = "refresh failed (429)"
 def _token_failure(err):
     """Result dict for a credential that could not be produced."""
     out = {"err": err}
+    if err == "geo_blocked":
+        out["geo_blocked"] = True
     if (err or "").startswith("offline"):
         out["offline"] = True
     if err == _TOKEN_429:
@@ -3151,6 +3188,9 @@ def _codex_token(lead=AI_REFRESH_LEAD):
                 pend["codex"] = (path, new)
                 return None, None, "refreshed credential not saved"
             return new["tokens"]["access_token"], acct, None
+        if why == "geo_blocked":  # never fall back to the still-valid token
+            AI_LATCH.update(blocked=True, reason="OpenAI geo-block")
+            return None, None, why
         if exp and exp > time.time():
             return t.get("access_token"), acct, None
         if why == "login expired":  # UI keys sign-in prompt off this prefix
@@ -3174,6 +3214,9 @@ def _codex_token(lead=AI_REFRESH_LEAD):
             pend["codex"] = (path, doc)
             return None, None, "refreshed credential not saved"
         return t["access_token"], acct, None
+    if st in (403, 451) and _geo_blocked_body(st, raw):
+        AI_LATCH.update(blocked=True, reason="OpenAI geo-block")
+        return None, None, "geo_blocked"
     if exp and exp > time.time():
         return t.get("access_token"), acct, None
     if st == 0:
@@ -3237,7 +3280,7 @@ def ai_keepalive_once():
     empty it falls back to the original two credential files, so the widget
     behaves exactly as it did before the vault existed.
     """
-    ok, _cc, _why = geo_verdict()
+    ok, _cc, _why = geo_verdict(_AI_EGRESS.get("ip"), _AI_EGRESS.get("cc"))
     if not ok or AI_LATCH["blocked"]:
         return
     if _vault_keepalive():
@@ -3307,31 +3350,13 @@ def _vault_keepalive(lead=AI_REFRESH_LEAD):
     return True
 
 
-def ai_login_launch(which):
-    """Open a console running the CLI so the user can complete its OAuth login.
+AI_LOGIN_BLOCK_REASON = 'Automatic sign-in disabled: direct IPv4 non-Iran egress cannot be guaranteed for CLI/browser login. Import existing local credentials instead.'
 
-    The login is a browser round-trip with a pasted code; it cannot be done
-    headlessly, and nothing here handles a password. All this saves is opening
-    a terminal and typing the command. The command comes from AI_LOGIN_CMD, is
-    split with shlex, and is launched without a shell, so a value in .env
-    cannot smuggle in a second command.
-    """
-    raw = (AI_LOGIN_CMD.get(which) or "").strip()
-    if not raw:
-        return False
-    try:
-        argv = shlex.split(raw)
-    except ValueError:
-        return False
-    if not argv:
-        return False
-    try:
-        # A visible, independent console: the whole point is that the user
-        # interacts with it, so no CREATE_NO_WINDOW here.
-        subprocess.Popen(argv, creationflags=subprocess.CREATE_NEW_CONSOLE)
-        return True
-    except Exception:
-        return False
+
+def ai_login_launch(which):
+    """Refuse external CLI/browser login; local credential adoption stays available."""
+    raise RuntimeError(AI_LOGIN_BLOCK_REASON)
+
 
 
 # ── multi-account vault ───────────────────────────────────────────────────────
@@ -4080,6 +4105,62 @@ def _usage_relative(usage):
     return out
 
 
+_AI_SUBSCRIPTIONS = {}
+_SUB_FLAGS = ("offline", "rate_limited", "retry_after", "blocked_html",
+              "geo_blocked", "transport_denied")
+_AI_SUBSCRIPTION_LOCK = threading.Lock()
+
+
+def _account_subscription(acct, cred):
+    """Six-hour in-memory date cache. Failed reads never erase known dates."""
+    key = (acct.get("provider"), acct.get("id"))
+    now = time.time()
+    with _AI_SUBSCRIPTION_LOCK:
+        cached = _AI_SUBSCRIPTIONS.get(key)
+        if cached and 0 <= now - cached["attempted_at"] < 6 * 3600:
+            # A cached failure must not re-report a stale transport outcome.
+            return {k: v for k, v in cached["result"].items() if k not in _SUB_FLAGS}
+        previous = dict(cached["result"]) if cached else None
+        # Reserve cadence before IO, including concurrent manual refreshes.
+        _AI_SUBSCRIPTIONS[key] = dict(attempted_at=now, result=previous or {
+            "status": "unknown", "event": None, "at": None,
+            "source": "not checked", "checked_at": None})
+    try:
+        result = _prov.fetch_subscription(acct.get("provider"), cred)
+        if not isinstance(result, dict):
+            raise ValueError("invalid subscription")
+        result = dict(result)
+    except Exception:
+        result = dict(status="unknown", event=None, at=None,
+                      source="unavailable", offline=True)
+    flags = {k: result[k] for k in _SUB_FLAGS if result.get(k)}
+    if result.get("status") == "known" or result.get("day"):
+        result["checked_at"] = now
+    elif previous and (previous.get("status") == "known" or previous.get("day")):
+        result = {k: v for k, v in previous.items() if k not in _SUB_FLAGS}
+        result.update(flags, stale=True)
+    else:
+        result["checked_at"] = None if flags else now
+    with _AI_SUBSCRIPTION_LOCK:
+        _AI_SUBSCRIPTIONS[key] = dict(attempted_at=now, result=dict(result))
+    return result
+
+
+def _billing_identity(pid, cred):
+    """Exact account email already bound inside stored credentials, or unknown."""
+    if not isinstance(cred, dict):
+        return None
+    boxes = [cred]
+    for key in (pid, "oauthAccount", "claudeAiOauth", "account"):
+        if isinstance(cred.get(key), dict):
+            boxes.append(cred[key])
+    emails = {box.get(k).strip().lower() for box in boxes
+              for k in ("email", "emailAddress")
+              if isinstance(box.get(k), str) and "@" in box[k]
+              and 0 < len(box[k]) <= 254}
+    return next(iter(emails)) if len(emails) == 1 else None
+
+
 def _acct_row(acct, cred, status, usage=None, error=None, needs_login=False):
     """One entry of the `accounts` array the renderer reads.
 
@@ -4103,6 +4184,8 @@ def _acct_row(acct, cred, status, usage=None, error=None, needs_login=False):
         "error": error or None,
         "expires_at": int(exp) if exp else None,
         "needs_login": bool(needs_login),
+        "billing_identity": globals().get("_billing_identity", lambda *_: None)(pid, cred),
+        "subscription": dict((globals().get("_AI_SUBSCRIPTIONS", {}).get((pid, acct.get("id"))) or {}).get("result") or {}),
     }
 
 
@@ -4156,7 +4239,15 @@ def ai_account_poll(acct, lead=AI_REFRESH_LEAD):
                          else AI_UNSAVED_DEFAULT)
     if not _provider_is_live(pid):
         # The registry's own wording, so the UI has one string to recognise.
-        return _acct_row(acct, cred, "planned", None, "not supported yet")
+        row = _acct_row(acct, cred, "planned", None, "not supported yet")
+        # Planned usage is not planned billing; adapters remain fail-closed.
+        subscription = globals().get("_account_subscription")
+        if subscription and pid in ("railway", "glm"):
+            row["subscription"] = sub = subscription(acct, cred)
+            row.update({k: sub[k] for k in _SUB_FLAGS if sub.get(k)})
+            if sub.get("geo_blocked"):
+                AI_LATCH.update(blocked=True, reason="%s geo-block" % pid)
+        return row
     try:
         if _prov.is_unrecoverable(pid, cred):
             return _acct_row(acct, cred, "error", None,
@@ -4197,6 +4288,12 @@ def ai_account_poll(acct, lead=AI_REFRESH_LEAD):
                 exp = _prov.cred_expiry(pid, cred)
             except Exception:
                 exp = None
+        elif why == "geo_blocked":
+            AI_LATCH.update(blocked=True,
+                            reason="%s geo-block" % _GEO_VENDOR.get(pid, pid))
+            row = _acct_row(acct, cred, "error", None, why)
+            row["geo_blocked"] = True
+            return row
         elif why:
             err = why
             still_valid = exp is not None and exp > now
@@ -4234,7 +4331,15 @@ def ai_account_poll(acct, lead=AI_REFRESH_LEAD):
     # A refresh that failed while the old token still worked is not worth
     # reporting as an error: the reading is good, and the next poll will try
     # the refresh again with more urgency.
-    return _acct_row(acct, cred, "ok", usage, None)
+    row = _acct_row(acct, cred, "ok", usage, None)
+    subscription = globals().get("_account_subscription")
+    if subscription:
+        # Subscription failures stay nested: its own 6h cache paces retries,
+        # and a failed date read must not reschedule a good usage reading.
+        row["subscription"] = subscription(acct, cred)
+        if row["subscription"].get("geo_blocked"):
+            AI_LATCH.update(blocked=True, reason="%s geo-block" % pid)
+    return row
 
 
 def ai_poll_accounts(lead=AI_REFRESH_LEAD, spacing=AI_ACCT_SPACING):
@@ -4273,7 +4378,7 @@ def ai_poll_accounts(lead=AI_REFRESH_LEAD, spacing=AI_ACCT_SPACING):
 # fetchers). They ride along on the row so the scheduler and the UI can tell
 # a rate limit from an ordinary error.
 _AI_FETCH_FLAGS = ("rate_limited", "retry_after", "blocked_html",
-                   "geo_blocked", "offline")
+                   "geo_blocked", "offline", "transport_denied")
 _GEO_VENDOR = {"claude": "Anthropic", "codex": "OpenAI"}
 
 # The last result per aipolicy key, re-shown (with `held`) while that key is
@@ -4433,15 +4538,15 @@ def _ai_shown(key, result, left=0.0):
 
 
 def _ai_held(key, left, placeholder):
-    """The last result for `key` (or `placeholder`), marked as held.
+    """Reuse the last result between polls without changing its freshness.
 
-    Only shown with numbers when it has some; an earlier poll's reading is
-    never fresh, so it carries `stale`.
+    A real hold's placeholder supplies the current error; _ai_shown keeps
+    last-good numbers stale. Ordinary waits preserve prior stale/error flags.
     """
-    row = _ai_shown(key, _AI_LAST_ROWS.get(key) or placeholder)
+    result = (_AI_LAST_ROWS.get(key) or placeholder
+              if _ai_err_text(placeholder) == AI_WAITING else placeholder)
+    row = _ai_shown(key, result)
     row["held"] = max(1, int(left + 0.999))
-    if _ai_has_reading(row) or row.get("stale"):
-        row["stale"] = True
     return row
 
 
@@ -4509,7 +4614,8 @@ def _ai_set_active(keys):
 def _ai_vault_keys(accts):
     """Policy keys of the pollable (live-provider) accounts in `accts`."""
     return [aipolicy.key(a.get("provider") or "", a.get("id")) for a in accts
-            if isinstance(a, dict) and _provider_is_live(a.get("provider") or "")]
+            if isinstance(a, dict) and (_provider_is_live(a.get("provider") or "")
+                                       or a.get("provider") in ("railway", "glm"))]
 
 
 def ai_active_keys():
@@ -4560,8 +4666,8 @@ def ai_poll_accounts_due(manual=False, lead=AI_REFRESH_LEAD,
     requested = 0
     for a in accts:
         pid = a.get("provider") or ""
-        if not _provider_is_live(pid):
-            rows.append(ai_account_poll(a, lead=lead))   # sends nothing
+        if not _provider_is_live(pid) and pid not in ("railway", "glm"):
+            rows.append(ai_account_poll(a, lead=lead))
             continue
         key = aipolicy.key(pid, a.get("id"))
         # Before the dead-login check, so a login the CLI renewed lifts the
@@ -4780,99 +4886,9 @@ def ai_legacy_pair(rows):
 
 # ── interactive login, captured into the vault ────────────────────────────────
 def ai_login_capture(provider, label=None, account_id=None, wait=AI_LOGIN_WAIT):
-    """Run a provider's interactive login and copy the result into the vault.
+    """Refuse before geo probes, credential reads or external process creation."""
+    return False, AI_LOGIN_BLOCK_REASON
 
-    Returns (ok, note). The login itself is unavoidably interactive — a browser
-    round-trip with a pasted code — so all this does is open the console and
-    then watch for the credential file to change. Nothing here sees or wants a
-    password.
-
-    Copying the result into the vault is the whole point of the exercise. The
-    CLI stores exactly one login, so signing into a second account overwrites
-    the first; once the vault owns a copy, the first account keeps working
-    regardless of what the CLI file says afterwards.
-    """
-    # The geo gate comes first, before anything is spawned. Every other
-    # outbound path in this file and in sidecar.py is already fail-closed on
-    # geo_verdict, and an interactive login is the request a vendor sees most
-    # clearly of all: a full OAuth authorization from the user's current exit
-    # IP, far more visible than a metered quota read. Running one from a
-    # blocked region risks the account itself rather than an error message.
-    # force=True because a cached verdict up to AI_GEO_TTL old is a reasonable
-    # basis for a usage poll and not for authenticating a paid account.
-    ok, _cc, _why = geo_verdict(force=True)
-    if not ok or AI_LATCH["blocked"]:
-        return False, "VPN required"
-    if not ai_vault_ready():
-        return False, "vault unavailable"
-    pid = (provider or "").strip()
-    if not _provider_is_live(pid):
-        return False, "not supported yet"
-    paths = _cli_cred_paths(pid)
-    if not paths:
-        return False, "no credential path known for %s" % pid
-
-    # What the file looked like before, so a login can be told from a no-op.
-    before = {}
-    for p in paths:
-        before[p] = _cred_fingerprint(_read_json(p))
-
-    if not ai_login_launch(pid):
-        return False, "no login command configured for %s" % pid
-
-    deadline = time.time() + max(10, wait)
-    while time.time() < deadline:
-        time.sleep(AI_LOGIN_POLL)
-        path, cred = _newest_cli_cred(pid)
-        if not cred:
-            continue
-        if _cred_fingerprint(cred) == before.get(path, ""):
-            continue          # same file as before: login not finished yet
-        try:
-            if _prov.is_unrecoverable(pid, cred):
-                continue      # a half-written or gutted file, keep waiting
-        except Exception:
-            pass
-        if account_id:
-            # update_cred now reports whether the credential is really on
-            # disk, so a quiet False here has to be treated exactly like the
-            # exception below: the user just completed a login whose result
-            # was not kept, and telling them it worked would send them away
-            # believing the account is fixed.
-            try:
-                stored = _vault.update_cred(account_id, cred)
-            except Exception as exc:
-                # A refusal says the vault was left intact on purpose and no
-                # retry can change that, so it is reported in words the user
-                # can act on instead of as an exception class name.
-                return False, (_vault_refusal(exc)
-                               or "vault write failed (%s)" % type(exc).__name__)
-            if not stored:
-                return False, AI_UNSAVED_DEFAULT
-            with _unsaved_lock:
-                AI_UNSAVED.pop(account_id, None)
-                AI_PENDING.pop(account_id, None)
-            # Only a dead-login hold is lifted; a 429 hold outlives a login.
-            aipolicy.clear(aipolicy.key(pid, account_id))
-            _AI_DEAD_FP.pop(aipolicy.key(pid, account_id), None)
-            return True, "account re-authenticated"
-        try:
-            _vault.add_account(pid, label or _default_label(pid), cred,
-                               source="login", cred_path=path)
-        except Exception as exc:
-            # Same reasoning as the re-authentication branch above: name a
-            # refusal, since the user just finished a login whose result was
-            # not kept and the cause is one only they can clear.
-            return False, (_vault_refusal(exc)
-                           or "vault write failed (%s)" % type(exc).__name__)
-        # The user just asked for this account by hand, so any tombstone left
-        # by an earlier deletion of the same credential path is stale and is
-        # cleared. The add itself is deliberately NOT gated on the tombstone:
-        # refusing an account the user is standing there logging into would be
-        # the same silent disobedience in the other direction.
-        _allow_reimport(pid, path)
-        return True, "account added"
-    return False, "login not completed"
 
 
 def _default_label(pid):

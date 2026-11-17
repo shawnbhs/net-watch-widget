@@ -28,7 +28,7 @@ Why the harness is paranoid
     layers (urlopen, OpenerDirector.open, socket.create_connection,
     socket.socket.connect), the kill-switch is PROBED before anything runs,
     and the last test asserts zero real outbound attempts. HTTP responses are
-    served by a fake urlopen that answers only the two scripted usage URLs;
+    served by a fake aitransport boundary with explicit scripted URLs;
     any other URL trips the kill-switch and is counted as a leak.
   * The policy state file is redirected with AI_RL_FILE into a throwaway temp
     directory BEFORE any module under test is imported, and HOME/USERPROFILE
@@ -221,6 +221,7 @@ def _blocked_connect(self, addr, *a, **k):
 # a leak and trips the kill-switch.
 CLAUDE_URL_PART = "api.anthropic.com/api/oauth/usage"
 CODEX_URL_PART = "chatgpt.com/backend-api/wham/usage"
+CODEX_SUBSCRIPTION_URL_PART = "chatgpt.com/backend-api/subscriptions"
 ROUTES = {}
 FETCHES = []
 
@@ -278,6 +279,22 @@ def _fake_urlopen(req, *a, **k):
     _trip("urlopen:unscripted")
 
 
+def _fake_ai_request(method, url, headers, body=None, timeout=20):
+    """Script the AI boundary's four-tuple, never enter the real transport."""
+    for part, spec in ROUTES.items():
+        if part in url:
+            FETCHES.append(part)
+            kind, status, raw, hdrs = spec
+            if kind == "offline":
+                return 0, None, "URLError", {}
+            try:
+                parsed = json.loads(raw)
+            except (ValueError, TypeError):
+                parsed = None
+            return status, parsed, raw, {k.lower(): v for k, v in hdrs.items()}
+    _trip("ai_request:unscripted")
+
+
 def route(part, status=200, body=None, headers=None, offline=False):
     if offline:
         ROUTES[part] = ("offline", 0, "", {})
@@ -295,6 +312,9 @@ def route(part, status=200, body=None, headers=None, offline=False):
 def reset_transport():
     ROUTES.clear()
     del FETCHES[:]
+    # Successful Codex usage also reads its plan date. A valid response with
+    # no date keeps this policy suite neutral about subscription semantics.
+    route(CODEX_SUBSCRIPTION_URL_PART, body={"active_until": None})
 
 
 urllib.request.urlopen = _fake_urlopen
@@ -368,6 +388,10 @@ def _imp(name):
         IMPORT_ERRORS[name] = "%s: %s" % (type(e).__name__, e)
         return None
 
+
+aitransport = _imp("aitransport")
+if aitransport is not None:
+    aitransport.ai_request = _fake_ai_request
 
 aipolicy = _imp("aipolicy")
 aiproviders = _imp("aiproviders")
@@ -1216,6 +1240,13 @@ def held_scenario():
         rows1, req1 = _split(core.ai_poll_accounts_due(manual=False))
         first = {"claude": FETCHES.count(CLAUDE_URL_PART),
                  "codex": FETCHES.count(CODEX_URL_PART)}
+        # Ordinary scheduled wait: neither provider is due or on hold.
+        reset_transport()
+        interval_rows, interval_requested = _split(
+            core.ai_poll_accounts_due(manual=False))
+        interval_fetches = len(FETCHES)
+        interval_hold = core._ai_hold_secs(
+            aipolicy.key("claude", "acct-claude-1"), "claude")
         # Fresh policy store: codex is unknown (so due) while claude's
         # in-memory last row survives -- then claude goes on hold.
         fresh()
@@ -1233,7 +1264,11 @@ def held_scenario():
         rows3, req3 = _split(core.ai_poll_accounts_due(manual=True))
         third = {"claude": FETCHES.count(CLAUDE_URL_PART)}
         SCENARIO.update(rows1=rows1, req1=req1, first=first, rows2=rows2,
-                        req2=req2, second=second, rows3=rows3, third=third)
+                        req2=req2, second=second, rows3=rows3, third=third,
+                        interval_rows=interval_rows,
+                        interval_requested=interval_requested,
+                        interval_fetches=interval_fetches,
+                        interval_hold=interval_hold)
         return SCENARIO
     return _with_vault(run)
 
@@ -1273,9 +1308,29 @@ def t_core_held_row_is_last_reading():
     r = _row(s["rows2"], "acct-claude-1")
     if r is None:
         return False, "no row for the held claude account"
-    ok = carries_number(r.get("usage"), 42.0) and r.get("status") != "error"
-    return ok, "status=%r usage carries the pre-hold 42%%: %s" % (
-        r.get("status"), carries_number(r.get("usage"), 42.0))
+    held = r.get("held")
+    ok = (carries_number(r.get("usage"), 42.0)
+          and r.get("stale") is True
+          and isinstance(held, (int, float)) and not isinstance(held, bool)
+          and held > 0
+          and r.get("status") == "error" and r.get("error") == "rate limited")
+    return ok, "status=%r error=%r stale=%r held=%r usage carries 42%%: %s" % (
+        r.get("status"), r.get("error"), r.get("stale"), held,
+        carries_number(r.get("usage"), 42.0))
+
+
+def t_core_interval_wait_keeps_fresh_reading():
+    s = held_scenario()
+    r = _row(s["interval_rows"], "acct-claude-1")
+    if r is None:
+        return False, "no row for claude during ordinary interval"
+    ok = (carries_number(r.get("usage"), 42.0)
+          and r.get("status") == "ok" and not r.get("stale")
+          and not r.get("error") and s["interval_hold"] == 0
+          and s["interval_requested"] is False and s["interval_fetches"] == 0)
+    return ok, "status=%r error=%r stale=%r hold=%r requested=%r fetches=%r" % (
+        r.get("status"), r.get("error"), r.get("stale"), s["interval_hold"],
+        s["interval_requested"], s["interval_fetches"])
 
 
 def t_core_codex_row_fresh_and_not_held():
@@ -2558,8 +2613,10 @@ TESTS = [
      t_core_other_provider_still_requested),
     ("60 core due-poll: held account's row carries held>0",
      t_core_held_row_returned_with_held),
-    ("61 core due-poll: held account's row is its last reading",
+    ("61 core due-poll: real hold keeps last usage stale with current reason",
      t_core_held_row_is_last_reading),
+    ("61b core due-poll: ordinary interval keeps last reading ok, not stale",
+     t_core_interval_wait_keeps_fresh_reading),
     ("62 core due-poll: the polled account's row is fresh, not held",
      t_core_codex_row_fresh_and_not_held),
     ("63 core due-poll: manual does not bypass the hold",
@@ -2681,6 +2738,11 @@ def main():
         return 2
     print("safety: kill-switch armed and PROBED -- %s all refuse"
           % ", ".join(TRIPWIRE_ARMED))
+    if getattr(aitransport, "ai_request", None) is not _fake_ai_request:
+        print("ABORT: aitransport.ai_request is not the scripted boundary.")
+        cleanup()
+        return 2
+    print("safety: aitransport.ai_request scripted; unscripted AI URLs trip")
     ok, detail = s02_paths_sandboxed()
     if not ok:
         print("ABORT: %s" % detail)

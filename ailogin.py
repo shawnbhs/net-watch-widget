@@ -578,44 +578,13 @@ def login_command(provider):
     return argv or None
 
 
-def isolated_login_supported(provider):
-    """True when an isolated login could actually run for this provider here.
+AI_LOGIN_BLOCK_REASON = 'Automatic sign-in disabled: direct IPv4 non-Iran egress cannot be guaranteed for CLI/browser login. Import existing local credentials instead.'
 
-    Asked BEFORE the button is enabled, so the UI can be honest rather than
-    letting the user click, watch a console open, and wait five minutes for a
-    timeout. Four things have to hold: the provider is in the override table,
-    the provider registry considers it live rather than planned, a login
-    command is configured, and temporary space is usable.
-    """
-    slug = _slug(provider)
-    if slug is None or slug not in _PROVIDER_ENV:
-        # Deliberately an answer rather than an exception. This is asked about
-        # whatever the UI happens to be holding -- None for "nothing selected",
-        # a dict from a half-parsed row -- and a question about capability
-        # must be total: anything unrecognised simply has no isolated login.
-        return False
-    if _prov is not None:
-        try:
-            meta = _prov.provider(slug) or {}
-        except Exception:
-            meta = {}
-        if not isinstance(meta, dict):
-            meta = {}
-        if (meta.get("status") or "planned") != "live":
-            return False
-    if not login_command(slug):
-        return False
-    try:
-        probe = tempfile.mkdtemp(prefix="ailogin-probe-")
-    except Exception:
-        return False
-    try:
-        assert_sandbox_path_safe(probe)
-    except Exception:
-        return False
-    finally:
-        shutil.rmtree(probe, ignore_errors=True)
-    return True
+
+def isolated_login_supported(provider):
+    """No CLI/browser login has enforceable same-egress containment."""
+    return False
+
 
 
 def create_sandbox(provider):
@@ -830,57 +799,9 @@ def _wrap_wsl_login_command(provider, argv, wsl_root):
 
 
 def launch_login(provider, sandbox, argv=None, console=True):
-    """Start the provider's interactive login inside the sandbox.
+    """Deny every launch, including custom argv; environment isolation is not egress containment."""
+    raise RuntimeError(AI_LOGIN_BLOCK_REASON)
 
-    Returns the Popen handle. The console is VISIBLE and must stay that way:
-    the login is a browser round-trip with a code the user pastes back, so a
-    hidden window would leave him staring at a widget that never finishes,
-    with the prompt he needs to answer sitting in a console he cannot see.
-
-    argv is accepted for tests only -- it lets the self-test drive a harmless
-    local script through the same code path without contacting a vendor. In
-    production the command comes from .env, is split with shlex, and is
-    launched with an argument list and no shell, so a value in .env cannot
-    append a second command.
-    """
-    if sandbox is None or sandbox.closed:
-        raise ValueError("sandbox is not usable")
-    if sandbox.provider != provider:
-        raise ValueError("sandbox belongs to provider %s, not %s"
-                         % (sandbox.provider, provider))
-    # Re-checked here rather than trusted from creation time: this is the last
-    # moment before another process is pointed at the directory.
-    assert_sandbox_path_safe(sandbox.dir)
-
-    args = list(argv) if argv else login_command(provider)
-    if not args:
-        raise ValueError("no login command configured for %s" % provider)
-    # Only the production path (argv taken from .env) is rewritten. The
-    # self-test drives a throwaway local Python script through an explicit
-    # argv precisely so it can prove this module's plumbing without a vendor
-    # CLI in the loop; rewriting that argv as if it were a wsl.exe/bash -c
-    # command would be a no-op in practice (_wrap_wsl_login_command already
-    # ignores anything that is not shaped like one) but would also defeat the
-    # point of a caller-supplied argv being trusted verbatim.
-    if argv is None:
-        args = _wrap_wsl_login_command(provider, args, sandbox.wsl_root)
-
-    # tempfile.gettempdir() rather than sandbox.dir: Windows refuses to
-    # delete a directory that is a live process's working directory, and on
-    # the timeout path the CLI is -- by definition -- still running when
-    # destroy_sandbox tries to remove it. Using a cwd outside the sandbox
-    # entirely removes that race instead of relying solely on killing the
-    # process first.
-    kwargs = {"env": sandbox.env, "cwd": tempfile.gettempdir()}
-    if os.name == "nt" and console:
-        kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
-    proc = subprocess.Popen(args, **kwargs)
-    # Remembered on the handle so tear-down can stop it without the caller
-    # having to thread the process back in. The caller may still pass its own
-    # handle to destroy_sandbox; this is the safety net for the paths where it
-    # does not, which includes the atexit path where there is no caller left.
-    sandbox.proc = proc
-    return proc
 
 
 def read_sandbox_cred(sandbox):

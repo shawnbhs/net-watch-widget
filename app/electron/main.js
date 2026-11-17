@@ -25,6 +25,7 @@ const fs = require('node:fs')
 const pets = require('./pets')
 const { createDayLog } = require('./daylog')
 const fsgate = require('./fsgate')
+const { createBilling, billingAccount } = require('./billing')
 
 const ROOT = path.join(__dirname, '..', '..')
 const DEV = process.argv.includes('--dev')
@@ -1171,6 +1172,7 @@ function startSidecar() {
         // is traced: the payload is quota data today and adjacent to
         // credentials by construction, and this log persists to disk.
         if (REPLAY_KINDS.has(msg?.t)) lastMsg.set(msg.t, msg)
+        noteBillingSource(msg)
         toRenderer(msg)
       } catch { /* a half-written line is not worth crashing over */ }
     }
@@ -1211,6 +1213,31 @@ function toRenderer(msg) {
 function replayToRenderer() {
   for (const msg of lastMsg.values()) toRenderer(msg)
 }
+
+// Billing accounts are bound from sidecar rows, never renderer fields.
+const billingRows = new Map()
+let lastNet = null
+function noteBillingSource(msg) {
+  if (msg?.t === 'net') lastNet = { ...msg, seenAt: Date.now() }
+  if ((msg?.t === 'ai' || msg?.t === 'ai_accounts') && Array.isArray(msg.accounts)) {
+    billingRows.clear()
+    for (const a of msg.accounts) if (a && typeof a.id === 'string') billingRows.set(a.id, a)
+  }
+}
+// ponytail: Chromium may use IPv6, proxies or another route than sidecar's
+// IPv4 geo check. No verified same-egress enforcement exists, so stay blocked.
+const billing = createBilling({ verifyContainment: async () => ({ ok: false, ipv4Only: false,
+  sameEgress: false, direct: false, blocked: true, iran: null, cc: lastNet?.code, ip: lastNet?.ip,
+  expiresAt: (lastNet?.seenAt ?? 0) + 5000 }) })
+async function billingCommand(name, id) {
+  const account = billingAccount(billingRows, id)
+  let result = { status: 'invalid' }
+  if (account) {
+    try { result = await billing[name](account) } catch { result = { status: 'failed' } }
+  }
+  toRenderer({ t: 'billing', cmd: name, id, status: result.status, reason: result.reason ?? null })
+}
+const BILLING_COMMANDS = { billing_open: 'open', billing_collect: 'collect', billing_forget: 'forget' }
 
 function toSidecar(cmd) {
   if (!sidecar || sidecar.killed || !sidecar.stdin.writable) return
@@ -1261,8 +1288,8 @@ function finiteSize(v) {
   return n === null || n < 0 || n > MAX_COORD ? null : Math.max(1, Math.round(n))
 }
 
-/** Schemes `open` may hand to the OS. See the handler for why this is closed. */
-const OPEN_SCHEMES = new Set(['http:', 'https:'])
+/** Fixed lookup destinations only; never an AI login/browser escape. */
+const OPEN_HOSTS = new Set(['bgpview.io', 'ipqualityscore.com', 'scamalytics.com', 'bgp.he.net', 'ping.pe'])
 
 // ── AI account commands ───────────────────────────────────────────────────────
 //
@@ -1454,16 +1481,15 @@ ipcMain.on('pets-home', (_e, id) => {
 
 ipcMain.on('cmd', (_e, cmd) => {
   if (cmd?.cmd === 'quit') { app.quit(); return }
-  if (cmd?.cmd === 'open' && cmd.url) {
-    // openExternal hands the string to the OS, which will launch ANY registered
-    // protocol handler -- ms-msdt:, search-ms:, smb:// (which leaks an NTLM hash
-    // to whatever host it names), or any third-party app's own scheme. Every
-    // real caller here opens an ordinary web lookup, so anything that is not
-    // http(s) is either a bug or an attempt, and neither should reach the shell.
-    let scheme = null
-    try { scheme = new URL(String(cmd.url)).protocol } catch { /* unparseable */ }
-    if (!OPEN_SCHEMES.has(scheme)) { trace('cmd', 'refused open', cmd.url); return }
-    shell.openExternal(String(cmd.url))
+  if (cmd?.cmd === 'open') {
+    let target = null
+    try { if (typeof cmd.url === 'string') target = new URL(cmd.url) } catch { /* refuse below */ }
+    if (!target || target.protocol !== 'https:' || !OPEN_HOSTS.has(target.hostname)
+        || target.username || target.password || target.port) {
+      trace('cmd', 'refused open')
+      return
+    }
+    shell.openExternal(target.href)
     return
   }
   // Every verb is rebuilt from checked fields instead of being forwarded as it
@@ -1475,6 +1501,12 @@ ipcMain.on('cmd', (_e, cmd) => {
   // reachable; refusing them makes the set closed in the one place the
   // renderer cannot rewrite.
   const name = typeof cmd?.cmd === 'string' ? cmd.cmd : null
+  if (name !== null && Object.hasOwn(BILLING_COMMANDS, name)) {
+    const id = safeKey(cmd.id, MAX_KEY)
+    if (!id) { aiRefuse(name); return }
+    billingCommand(BILLING_COMMANDS[name], id)
+    return
+  }
   // Object.hasOwn, not `in` and not a bare lookup: an inherited member such as
   // 'constructor' or '__proto__' is not a command, and must not resolve to a
   // function that then gets called with renderer input.
@@ -1838,6 +1870,7 @@ if (!app.requestSingleInstanceLock()) {
     console.error('[quit]')
     savePosition()
     destroyPanes()
+    billing.closeAll()
     pets.closeOverlay()
     toSidecar({ cmd: 'quit' })
     if (sidecar && !sidecar.killed) setTimeout(() => sidecar.kill(), 250)

@@ -213,4 +213,8 @@ contextBridge.exposeInMainWorld('nw', {
   aiAccountRefresh(id) {
     ipcRenderer.send('cmd', { cmd: 'ai_account_refresh', id: String(id ?? '') })
   },
+  /** Billing browser actions; main binds provider and identity by id. */
+  billingOpen(id) { ipcRenderer.send('cmd', { cmd: 'billing_open', id: String(id ?? '') }) },
+  billingCollect(id) { ipcRenderer.send('cmd', { cmd: 'billing_collect', id: String(id ?? '') }) },
+  billingForget(id) { ipcRenderer.send('cmd', { cmd: 'billing_forget', id: String(id ?? '') }) },
 })

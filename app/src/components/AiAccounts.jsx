@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react'
 import { resetLabel, usageTip } from '../resetText.js'
+import { subCountdown } from '../subCountdown.js'
 import { Bar, pctTone } from './Bar.jsx'
 import ProviderIcon, { providerAccent } from './ProviderIcons.jsx'
 
@@ -346,6 +347,11 @@ function useAiCommands(accounts) {
         const hit = keys.filter((k) => held.current[k]?.cmd === cmd)
         if (keys.length) forget(hit.length ? hit : keys)
         announce(`${CMD_LABEL[cmd] ?? 'Command'} refused — ${msg.error ?? 'invalid arguments'}`)
+        return
+      }
+      if (msg.t === 'billing') {
+        const text = typeof msg.reason === 'string' && msg.reason ? msg.reason : String(msg.status ?? 'unknown')
+        announce(`Billing: ${text}`, msg.status !== 'login_required' && msg.status !== 'forgotten')
         return
       }
       if (msg.t === 'ai_accounts') {
@@ -1066,6 +1072,37 @@ function PencilGlyph() {
  * by accident, and here that means a browser window and a re-auth nobody asked
  * for.
  */
+const TIER_COLOR = { amber: 'rgb(245,158,11)', red: 'rgb(239,68,68)' }
+
+/**
+ * When this account's paid plan ends or renews, ticking each second. This is
+ * the subscription, not the credential lifetime the `token good for` line
+ * shows. Unknown or past dates do not tick.
+ */
+function PlanCountdown({ subscription }) {
+  const [now, setNow] = useState(() => Date.now())
+  const view = subCountdown(subscription, now)
+  const live = view.kind === 'live'
+  useEffect(() => {
+    if (!live) return undefined
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [live])
+  if (view.kind === 'unknown') {
+    return <div className="glass-text text-[9px] leading-snug text-faint" title={view.tip}>{view.text}</div>
+  }
+  return (
+    <div
+      className="glass-text text-[9px] leading-snug text-ink-2 tabular-nums"
+      style={TIER_COLOR[view.tier] ? { color: TIER_COLOR[view.tier] } : undefined}
+      title={view.tip}
+    >
+      {live ? `${view.label} ${view.text}` : view.text}
+    </div>
+  )
+}
+
 function AccountDetail({ account, providers, busy, onCommand }) {
   const [renaming, setRenaming] = useState(false)
   const [draft, setDraft] = useState('')
@@ -1258,6 +1295,7 @@ function AccountDetail({ account, providers, busy, onCommand }) {
       <div className="glass-text break-words text-[9px] leading-snug text-faint">
         {name}{expiry ? ` · ${expiry}` : ''}
       </div>
+      <PlanCountdown key={`${account.id}:${account.subscription?.status}:${account.subscription?.at}:${account.subscription?.day?.date}`} subscription={account.subscription} />
 
       <div className="mt-1">
         {planned ? (

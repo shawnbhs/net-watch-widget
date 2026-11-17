@@ -553,6 +553,16 @@ def cmd_add(args, aia, aip):
         _fail("cannot read %s (%s)" % (path, e.strerror or "unreadable"))
     if not isinstance(cred, dict):
         _fail("%s does not contain a JSON object." % path)
+    if pid in ("railway", "glm"):
+        inner = cred.get(pid, cred)
+        if not isinstance(inner, dict):
+            _fail("billing credential must be an object", EXIT_USAGE)
+        if pid == "railway":
+            workspace = inner.get("workspace_id")
+            if not isinstance(workspace, str) or not workspace.strip() or len(workspace) > 128:
+                _fail("Railway import requires workspace_id in credential JSON", EXIT_USAGE)
+        elif inner.get("region", "global") not in ("global", "cn"):
+            _fail("GLM region must be global or cn", EXIT_USAGE)
     acct = aia.add_account(pid, args.label, cred, "import", path)
     print("Registered %s as '%s'." % (pid, acct.get("label")))
     print("id:      %s" % acct.get("id"))
@@ -627,6 +637,10 @@ def cmd_import(args, aia, aip):
 
 
 def cmd_usage(args, aia, aip):
+    import aitransport
+    if not aitransport.allowed():
+        print("AI requests blocked: no verified non-Iran egress")
+        return EXIT_FAIL
     acct = _resolve(aia, args.account_id)
     pid = acct.get("provider")
     meta = aip.provider(pid) or {}

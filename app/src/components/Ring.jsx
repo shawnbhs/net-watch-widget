@@ -49,7 +49,7 @@ export function Ring({ value, label, hue = 'sys', note, stale, color, thin, rese
       style={{ width: SIZE, height: SIZE }}
       title={has
         ? `${label} · ${Math.round(pct)}%${reset ? ` · ${resetPhrase(reset)}` : ''}`
-          + `${stale ? ` · last known (${note})` : ''}`
+          + `${stale ? ` · last known${note && note !== 'no reading yet' ? ` (${note})` : ''}` : ''}`
         : `${label} · ${note ?? 'no reading yet'}`}
     >
       <svg

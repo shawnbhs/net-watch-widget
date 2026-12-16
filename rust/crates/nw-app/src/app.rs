@@ -88,21 +88,28 @@ struct Shell {
 struct WinIo {
     hwnd: Hwnd,
     path: PathBuf,
+    /// Rect writes queued for after the gpui update: a synchronous
+    /// SetWindowPos re-enters gpui's wndproc mid-update and the WM_SIZE is
+    /// lost (viewport stays stale). gpui's own `resize` defers the same way.
+    queued: Vec<Rect>,
 }
 
 impl ShellIo for WinIo {
     fn window_rect(&self) -> Rect {
-        nw_winctl::window_rect(self.hwnd).unwrap_or_default()
+        self.queued
+            .last()
+            .copied()
+            .unwrap_or_else(|| nw_winctl::window_rect(self.hwnd).unwrap_or_default())
     }
     fn displays(&self) -> Vec<Display> {
         nw_winctl::displays()
     }
     fn set_bounds(&mut self, r: Rect) {
-        nw_winctl::set_rect(self.hwnd, r);
+        self.queued.push(r);
     }
     fn set_position(&mut self, p: Pos) {
         let r = self.window_rect();
-        nw_winctl::set_rect(self.hwnd, Rect::at(p, r.size()));
+        self.queued.push(Rect::at(p, r.size()));
     }
     fn save(&mut self, p: &SavedPosition) {
         nw_shelllogic::position::write_saved(&self.path, p);
@@ -110,6 +117,19 @@ impl ShellIo for WinIo {
     fn log(&mut self, line: &str) {
         log::info!("{line}");
     }
+}
+
+/// Apply window rects on the next executor turn, outside the gpui update.
+fn set_rects_later(hwnd: Hwnd, rects: Vec<Rect>, cx: &mut Context<AppView>) {
+    if rects.is_empty() {
+        return;
+    }
+    cx.spawn(async move |_, _| {
+        for r in rects {
+            nw_winctl::set_rect(hwnd, r);
+        }
+    })
+    .detach();
 }
 
 fn hwnd_of(window: &Window) -> Option<Hwnd> {
@@ -411,8 +431,11 @@ impl AppView {
         let mut io = WinIo {
             hwnd,
             path: self.data_dir.join(POS_FILE_NAME),
+            queued: Vec::new(),
         };
-        for f in plan::run_effects(&mut sh.state, fx, &mut io) {
+        let follows = plan::run_effects(&mut sh.state, fx, &mut io);
+        set_rects_later(hwnd, std::mem::take(&mut io.queued), cx);
+        for f in follows {
             match f {
                 Follow::Dock(e) => {
                     self.st.edge = e;
@@ -452,7 +475,7 @@ impl AppView {
         };
         let wr = nw_winctl::window_rect(sh.hwnd).unwrap_or_default();
         if let Some(p) = sh.state.drag(&msg, wr.pos()) {
-            nw_winctl::set_rect(sh.hwnd, Rect::at(p, wr.size()));
+            set_rects_later(sh.hwnd, vec![Rect::at(p, wr.size())], cx);
             if sh.state.on_window_move() {
                 sh.panes.hide_all();
             }

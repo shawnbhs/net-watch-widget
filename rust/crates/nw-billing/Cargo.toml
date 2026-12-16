@@ -10,9 +10,10 @@ nw-core.workspace = true
 nw-bus.workspace = true
 nw-shelllogic.workspace = true
 serde_json.workspace = true
-serde.workspace = true
 log.workspace = true
 parking_lot.workspace = true
+sha2.workspace = true
+hex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

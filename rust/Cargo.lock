@@ -3264,13 +3264,14 @@ dependencies = [
 name = "nw-billing"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "log",
  "nw-bus",
  "nw-core",
  "nw-shelllogic",
  "parking_lot",
- "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
@@ -3312,7 +3313,9 @@ dependencies = [
 name = "nw-engine-ai"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "crossbeam-channel",
+ "hex",
  "log",
  "nw-bus",
  "nw-core",
@@ -3325,9 +3328,9 @@ dependencies = [
  "nw-transport",
  "nw-vault",
  "parking_lot",
- "secrecy",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "time",
 ]
@@ -3538,6 +3541,7 @@ dependencies = [
  "nw-ui-kit",
  "nw-ui-state",
  "nw-uilogic",
+ "nw-updater",
  "serde_json",
  "tempfile",
 ]
@@ -3553,6 +3557,7 @@ dependencies = [
  "nw-uilogic",
  "serde_json",
  "tempfile",
+ "time",
 ]
 
 [[package]]
@@ -4860,15 +4865,6 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
-
-[[package]]
-name = "secrecy"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
-dependencies = [
- "zeroize",
-]
 
 [[package]]
 name = "self_cell"

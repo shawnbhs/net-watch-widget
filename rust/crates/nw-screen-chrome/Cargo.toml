@@ -10,6 +10,7 @@ gpui.workspace = true
 nw-ui-kit.workspace = true
 nw-ui-state.workspace = true
 nw-uilogic.workspace = true
+nw-updater.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

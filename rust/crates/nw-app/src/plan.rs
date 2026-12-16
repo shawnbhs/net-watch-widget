@@ -164,20 +164,6 @@ pub fn pass_through(cursor: Point, window: Rect, cards: &[Rect]) -> bool {
     contains(&window, cursor) && !cards.iter().any(|c| contains(c, cursor))
 }
 
-/// Union of display bounds (pets overlay spans the virtual desktop).
-pub fn union_rect(displays: &[Display]) -> Option<Rect> {
-    let mut it = displays.iter().map(|d| d.bounds);
-    let first = it.next()?;
-    let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.right(), first.bottom());
-    for b in it {
-        x0 = x0.min(b.x);
-        y0 = y0.min(b.y);
-        x1 = x1.max(b.right());
-        y1 = y1.max(b.bottom());
-    }
-    Some(Rect::new(x0, y0, x1 - x0, y1 - y0))
-}
-
 /// Displays for the pets overlay world, in the overlay window's logical px
 /// (physical / `sf`). ponytail: one scale for every monitor; mixed-DPI
 /// desktops get the overlay window's scale. Upgrade: per-display DIP once the
@@ -411,13 +397,11 @@ mod tests {
     }
 
     #[test]
-    fn union_and_pet_displays() {
+    fn pet_displays() {
         let d = [
             disp("1", 0, 0, 1920, 1080),
             disp("2", -1280, 200, 1280, 1024),
         ];
-        assert_eq!(union_rect(&d), Some(Rect::new(-1280, 0, 3200, 1224)));
-        assert_eq!(union_rect(&[]), None);
         let pd = pets_displays(&d, 2.0, |x| (x.id == "1").then_some(96.0));
         assert_eq!(pd[1].x, -640.0);
         assert_eq!(pd[0].floor, 520.0);

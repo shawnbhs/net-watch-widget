@@ -1,9 +1,9 @@
 //! net-watch: the Rust/GPUI Net Watch widget binary.
 
 mod app;
-mod overlay;
 mod cli;
 mod logger;
+mod overlay;
 mod plan;
 
 use cli::Route;
@@ -16,15 +16,20 @@ fn main() {
         Err(e) => e.exit(),
         Ok(Route::Acct(a)) => std::process::exit(nw_acct::run(a)),
         Ok(Route::Widget(run)) => {
+            let mut waiter = None;
+            let mut _guard = None;
             if !run.fake() {
                 let cfg = nw_core::Config::load_default();
                 let name = "net-watch-widget";
-                if matches!(
-                    nw_winshell::instance::acquire(name),
-                    nw_winshell::instance::Instance::Second
-                ) {
-                    nw_winshell::instance::signal_show(name);
-                    return;
+                match nw_winshell::instance::acquire(name) {
+                    nw_winshell::instance::Instance::Second => {
+                        nw_winshell::instance::signal_show(name);
+                        return;
+                    }
+                    nw_winshell::instance::Instance::First(g) => {
+                        waiter = g.waiter();
+                        _guard = Some(g);
+                    }
                 }
                 let _ = nw_winshell::autostart::RunEntry::run().repoint_self();
                 let dir = nw_core::app_data_dir(&cfg);
@@ -38,7 +43,7 @@ fn main() {
                     false,
                 );
             }
-            app::run(run);
+            app::run(run, waiter);
         }
     }
 }

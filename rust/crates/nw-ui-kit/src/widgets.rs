@@ -211,6 +211,8 @@ impl RenderOnce for Card {
                     |_, _, _, _| {},
                 )
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full(),
             )
             .id(self.id)

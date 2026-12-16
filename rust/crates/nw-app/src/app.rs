@@ -2,24 +2,36 @@
 //! messages in, turns `Action`s into host commands / window effects and
 //! renders the screen for the current mode. Decisions live in `plan.rs`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, IntoElement, Render, TitlebarOptions, Window, WindowBounds,
-    WindowKind, WindowOptions, div, point, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, ElementId, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, TitlebarOptions, Window,
+    WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px, size,
 };
 use nw_host::{Host, HostOptions};
-use nw_pets_engine as _;
+use nw_pets_engine::PaneRect;
 use nw_screen_accounts::AccountsUi;
 use nw_screen_pets::PetsRuntime;
+use nw_shelllogic::fsgate::{FgReport, Gate, GateAction, step_gate};
+use nw_shelllogic::geometry::{Display, Pos, Rect};
+use nw_shelllogic::position::{POS_FILE_NAME, SavedPosition, read_saved};
+use nw_shelllogic::shell::{Effect, ShellState, resize_mismatch};
+use nw_shelllogic::timing;
+use nw_ui_kit::widgets::card_rects;
 use nw_ui_kit::{Theme, set_zoom};
 use nw_ui_state::{Action, Cx, Mode, Sheet, UiState, fixtures};
-use serde_json::Value;
+use nw_winctl::{DisplayWatch, Hwnd, PanePool};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use serde_json::{Value, json};
 
 use crate::cli::Run;
-use crate::plan::{self, Side};
+use crate::overlay::Overlay;
+use crate::plan::{self, Follow, ShellIo, Side};
 
 const TITLE: &str = "Net Watch";
 /// Unique shot-mode title so the capture never grabs another Net Watch window.
@@ -35,19 +47,80 @@ pub fn now_ms() -> f64 {
 pub struct AppView {
     st: UiState,
     host: Option<Host>,
-    pets: PetsRuntime,
+    pets: Rc<RefCell<PetsRuntime>>,
+    overlay: Overlay,
     accounts: Option<AccountsUi>,
     updater: Option<nw_updater::UpdaterHandle>,
-    data_dir: std::path::PathBuf,
+    data_dir: PathBuf,
     /// Measured content size (logical px), written by the prepaint hook.
     measured: Rc<Cell<(f32, f32)>>,
     last_size: (f32, f32),
     /// Shot mode: window is opaque (PrintWindow), so paint a dark backdrop.
     backdrop: bool,
+    focus: FocusHandle,
+    sh: Option<Shell>,
+}
+
+/// Win32 shell state; `None` in shot mode (no HWND games while capturing).
+struct Shell {
+    hwnd: Hwnd,
+    state: ShellState,
+    panes: PanePool,
+    watch: DisplayWatch,
+    gate: Gate,
+    gate_due: Option<Instant>,
+    fs_enabled: bool,
+    fs_hidden: bool,
+    drag: Option<plan::Drag>,
+    suppress_until: Option<Instant>,
+    moved_at: Instant,
+    relocate_at: Option<Instant>,
+    resize_check: Option<(Instant, i32, i32, bool)>,
+    pending_resize: Option<Value>,
+    raw_cards: Vec<(ElementId, Bounds<Pixels>)>,
+    screen_cards: Vec<Rect>,
+    cards_dirty: bool,
+    thru: bool,
+    topmost_at: Instant,
+    show_rx: Option<Receiver<()>>,
+}
+
+struct WinIo {
+    hwnd: Hwnd,
+    path: PathBuf,
+}
+
+impl ShellIo for WinIo {
+    fn window_rect(&self) -> Rect {
+        nw_winctl::window_rect(self.hwnd).unwrap_or_default()
+    }
+    fn displays(&self) -> Vec<Display> {
+        nw_winctl::displays()
+    }
+    fn set_bounds(&mut self, r: Rect) {
+        nw_winctl::set_rect(self.hwnd, r);
+    }
+    fn set_position(&mut self, p: Pos) {
+        let r = self.window_rect();
+        nw_winctl::set_rect(self.hwnd, Rect::at(p, r.size()));
+    }
+    fn save(&mut self, p: &SavedPosition) {
+        nw_shelllogic::position::write_saved(&self.path, p);
+    }
+    fn log(&mut self, line: &str) {
+        log::info!("{line}");
+    }
+}
+
+fn hwnd_of(window: &Window) -> Option<Hwnd> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
 }
 
 impl AppView {
-    fn new(st: UiState, host: Option<Host>, data_dir: std::path::PathBuf) -> Self {
+    fn new(st: UiState, host: Option<Host>, data_dir: PathBuf, focus: FocusHandle) -> Self {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|p| p.to_path_buf()))
@@ -56,7 +129,8 @@ impl AppView {
             p.exists()
         });
         Self {
-            pets: PetsRuntime::load(&data_dir, &assets),
+            pets: Rc::new(RefCell::new(PetsRuntime::load(&data_dir, &assets))),
+            overlay: Overlay::new(),
             st,
             host,
             accounts: None,
@@ -65,15 +139,72 @@ impl AppView {
             measured: Rc::new(Cell::new((0.0, 0.0))),
             last_size: (0.0, 0.0),
             backdrop: false,
+            focus,
+            sh: None,
         }
     }
 
+    /// Attach the Win32 shell (main.js createWindow + startup, 66-95).
+    fn init_shell(
+        &mut self,
+        hwnd: Hwnd,
+        state: ShellState,
+        bounds: Rect,
+        fs_enabled: bool,
+        show_rx: Option<Receiver<()>>,
+    ) {
+        if let Some(h) = &self.host {
+            h.set_widget_hwnd(hwnd);
+        }
+        nw_winctl::apply_widget_style(hwnd);
+        nw_winctl::rounded_corners(hwnd, true);
+        nw_winctl::set_rect(hwnd, bounds);
+        let now = Instant::now();
+        self.sh = Some(Shell {
+            hwnd,
+            state,
+            panes: PanePool::new(hwnd),
+            watch: DisplayWatch::new(),
+            gate: Gate::default(),
+            gate_due: None,
+            fs_enabled,
+            fs_hidden: false,
+            drag: None,
+            suppress_until: None,
+            moved_at: now,
+            relocate_at: None,
+            resize_check: None,
+            pending_resize: None,
+            raw_cards: Vec::new(),
+            screen_cards: Vec::new(),
+            cards_dirty: true,
+            thru: false,
+            topmost_at: now + Duration::from_secs(5),
+            show_rx,
+        });
+        self.sync_pets_displays();
+    }
+
+    fn sync_pets_displays(&mut self) {
+        let Some(sh) = &self.sh else { return };
+        let d = plan::pets_displays(
+            &nw_winctl::displays(),
+            nw_winctl::scale_for(sh.hwnd),
+            |_| None,
+        );
+        self.pets.borrow_mut().set_displays(d);
+    }
+
     /// Drain the bus, tick, poll the updater. True = redraw.
-    fn pump(&mut self) -> bool {
+    fn pump(&mut self, cx: &mut Context<Self>) -> bool {
         let now = now_ms();
         let mut dirty = false;
+        let mut fg = None;
         if let Some(h) = &self.host {
             for m in h.ui.drain() {
+                if m.get("t").and_then(Value::as_str) == Some("fg") {
+                    fg = Some(FgReport::from_json(&m));
+                }
                 self.st.apply(&m, now);
                 dirty = true;
             }
@@ -84,11 +215,275 @@ impl AppView {
         }
         crate::logger::check();
         dirty |= self.st.tick(now);
-        dirty |= self.pets.tick(now);
+        dirty |= self.pets.borrow_mut().tick(now);
+        self.overlay.sync(&self.pets, cx);
+        if self.sh.is_some() {
+            dirty |= self.shell_tick(fg, cx);
+        }
         dirty
     }
 
+    fn set_fs_hidden(&mut self, hidden: bool) {
+        if let Some(sh) = &mut self.sh {
+            sh.fs_hidden = hidden;
+            sh.panes.set_suspended(hidden);
+            if hidden {
+                sh.panes.hide_all();
+            } else {
+                sh.cards_dirty = true;
+            }
+        }
+    }
+
+    /// 50 ms shell poll: show requests, fullscreen gate, move idle, frost
+    /// panes, click-through, topmost, display watch, resize.
+    fn shell_tick(&mut self, fg: Option<FgReport>, cx: &mut Context<Self>) -> bool {
+        let Some(sh) = self.sh.as_mut() else {
+            return false;
+        };
+        let hwnd = sh.hwnd;
+        let inst = Instant::now();
+        let now_i = now_ms() as i64;
+        let wr = nw_winctl::window_rect(hwnd).unwrap_or_default();
+        let mut dirty = false;
+
+        // ShowWaiter: a second launch asks us to show (main.js second-instance).
+        let mut unhide = false;
+        if sh.show_rx.as_ref().is_some_and(|r| r.try_recv().is_ok()) {
+            sh.gate = sh.gate.forced_show();
+            nw_winctl::show_no_activate(hwnd);
+            nw_winctl::reassert_topmost(hwnd);
+            unhide = true;
+        }
+
+        // Full-screen gate (fsgate.js / main.js:1767-1860).
+        let mut hide = None;
+        if fg.is_some() || sh.gate_due.is_some_and(|t| inst >= t) {
+            sh.gate_due = None;
+            let step = step_gate(sh.gate, fg.as_ref(), now_i, sh.fs_enabled);
+            sh.gate = step.gate;
+            if step.wait_ms > 0 {
+                sh.gate_due = Some(inst + Duration::from_millis(step.wait_ms as u64));
+            }
+            match step.action {
+                Some(GateAction::Hide) => {
+                    nw_winctl::hide(hwnd);
+                    hide = Some(true);
+                }
+                Some(GateAction::Show) => {
+                    nw_winctl::show_no_activate(hwnd);
+                    hide = Some(false);
+                }
+                Some(GateAction::Raise) => {
+                    nw_winctl::reassert_topmost(hwnd);
+                }
+                None => {}
+            }
+        }
+        if unhide {
+            hide = Some(false);
+        }
+        if let Some(h) = hide {
+            self.set_fs_hidden(h);
+        }
+
+        let Some(sh) = self.sh.as_mut() else {
+            return dirty;
+        };
+        // Frost returns once a hand-drag has been still (main.js:713-719).
+        if sh.state.moving
+            && inst.duration_since(sh.moved_at) >= Duration::from_millis(timing::MOVE_IDLE_MS)
+        {
+            sh.state.on_move_idle();
+            sh.cards_dirty = true;
+        }
+
+        // Card rects (window-space logical px) -> screen px for panes / pets.
+        let taken = card_rects::take(cx);
+        if self.st.mode == Mode::Mini {
+            sh.raw_cards.clear();
+        } else if !taken.is_empty() {
+            sh.raw_cards = taken;
+        }
+        let (origin, sf) = (wr.pos(), nw_winctl::scale_for(hwnd));
+        let f = |v: Pixels| f64::from(f32::from(v));
+        let screen: Vec<Rect> = sh
+            .raw_cards
+            .iter()
+            .map(|(_, b)| {
+                plan::to_screen(
+                    origin,
+                    sf,
+                    (
+                        f(b.origin.x),
+                        f(b.origin.y),
+                        f(b.size.width),
+                        f(b.size.height),
+                    ),
+                )
+            })
+            .collect();
+        let settled = !sh.state.dragging && !sh.state.moving && !sh.fs_hidden;
+        if settled && (sh.cards_dirty || screen != sh.screen_cards) {
+            sh.cards_dirty = false;
+            sh.screen_cards = screen;
+            sh.panes.sync(&sh.screen_cards);
+            let z = self.st.scale.max(0.01);
+            let rects: Vec<PaneRect> = sh
+                .raw_cards
+                .iter()
+                .map(|(id, b)| PaneRect {
+                    id: id.to_string(),
+                    x: f(b.origin.x) / z,
+                    y: f(b.origin.y) / z,
+                    w: f(b.size.width) / z,
+                })
+                .collect();
+            let mut p = self.pets.borrow_mut();
+            p.set_cards(&rects);
+            if self.last_size.0 > 1.0 {
+                p.set_card_size(
+                    f64::from(self.last_size.0) / z,
+                    f64::from(self.last_size.1) / z,
+                );
+            }
+        }
+
+        // Click-through between cards (passthrough.rs).
+        if let Some(c) = nw_winctl::cursor_pos() {
+            let on = !sh.state.dragging
+                && self.st.mode != Mode::Mini
+                && !sh.screen_cards.is_empty()
+                && plan::pass_through(c, wr, &sh.screen_cards);
+            if on != sh.thru {
+                sh.thru = on;
+                nw_winctl::set_click_through(hwnd, on);
+            }
+        }
+
+        if inst >= sh.topmost_at && !sh.fs_hidden {
+            sh.topmost_at = inst + Duration::from_secs(5);
+            nw_winctl::reassert_topmost(hwnd);
+        }
+
+        // Display change: debounced relocate (main.js:1739).
+        let changed = sh.watch.poll();
+        if changed {
+            sh.relocate_at = Some(inst + Duration::from_millis(timing::RELOCATE_DEBOUNCE_MS));
+        }
+        let relocate = sh.relocate_at.is_some_and(|t| inst >= t);
+        let mut fx = Vec::new();
+        if relocate {
+            sh.relocate_at = None;
+            fx = sh.state.relocate(
+                "display",
+                wr,
+                nw_winctl::is_minimized(hwnd),
+                &nw_winctl::displays(),
+            );
+            dirty = true;
+        }
+        if let Some((t, w, h, tab)) = sh.resize_check
+            && inst >= t
+        {
+            sh.resize_check = None;
+            if let Some(l) = resize_mismatch(wr, w, h, tab) {
+                log::warn!("{l}");
+            }
+        }
+        if let Some(msg) = sh.pending_resize.take() {
+            fx.extend(sh.state.resize(&msg, wr, &nw_winctl::displays()));
+        }
+        if changed {
+            self.sync_pets_displays();
+            self.overlay.sync(&self.pets, cx);
+        }
+        if !fx.is_empty() {
+            self.run_fx(fx, cx);
+        }
+        dirty
+    }
+
+    /// Execute shell effects against the real window, then the follow-ups.
+    fn run_fx(&mut self, fx: Vec<Effect>, cx: &mut Context<Self>) {
+        let Some(sh) = self.sh.as_mut() else { return };
+        let hwnd = sh.hwnd;
+        let mut io = WinIo {
+            hwnd,
+            path: self.data_dir.join(POS_FILE_NAME),
+        };
+        for f in plan::run_effects(&mut sh.state, fx, &mut io) {
+            match f {
+                Follow::Dock(e) => {
+                    self.st.edge = e;
+                    self.st.mode = Mode::Mini;
+                    // Re-send the tab size so shell.resize consumes drop_point.
+                    self.last_size = (0.0, 0.0);
+                    cx.notify();
+                }
+                Follow::Restore => nw_winctl::show_no_activate(hwnd),
+                Follow::CheckDisplay => {
+                    let wr = io.window_rect();
+                    if sh.state.check_display(wr, &io.displays()).is_some() {
+                        sh.cards_dirty = true;
+                    }
+                }
+                Follow::RepositionPanes => sh.cards_dirty = true,
+                Follow::ResizeCheck { width, height, tab } => {
+                    sh.resize_check = Some((
+                        Instant::now() + Duration::from_millis(timing::RESIZE_CHECK_MS),
+                        width,
+                        height,
+                        tab,
+                    ));
+                }
+            }
+        }
+    }
+
+    fn drag_move(&mut self, pressed: bool, cx: &mut Context<Self>) {
+        if !pressed {
+            return self.drag_end(cx);
+        }
+        let Some(sh) = self.sh.as_mut() else { return };
+        let Some(d) = sh.drag.as_mut() else { return };
+        let Some(msg) = nw_winctl::cursor_pos().and_then(|c| d.step(c)) else {
+            return;
+        };
+        let wr = nw_winctl::window_rect(sh.hwnd).unwrap_or_default();
+        if let Some(p) = sh.state.drag(&msg, wr.pos()) {
+            nw_winctl::set_rect(sh.hwnd, Rect::at(p, wr.size()));
+            if sh.state.on_window_move() {
+                sh.panes.hide_all();
+            }
+            sh.moved_at = Instant::now();
+        }
+    }
+
+    fn drag_end(&mut self, cx: &mut Context<Self>) {
+        let Some(sh) = self.sh.as_mut() else { return };
+        let Some(d) = sh.drag.take() else { return };
+        sh.cards_dirty = true;
+        if !d.moved {
+            return;
+        }
+        // The click that ends a drag must not toggle anything (App.jsx).
+        sh.suppress_until = Some(Instant::now() + Duration::from_millis(300));
+        let wr = nw_winctl::window_rect(sh.hwnd).unwrap_or_default();
+        let fx = sh.state.drag_end(wr, &nw_winctl::displays());
+        self.run_fx(fx, cx);
+    }
+
     fn act(&mut self, a: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if plan::suppressed_after_drag(&a)
+            && self
+                .sh
+                .as_ref()
+                .and_then(|s| s.suppress_until)
+                .is_some_and(|t| Instant::now() < t)
+        {
+            return;
+        }
         let now = now_ms();
         let cmd = self.st.reduce_action(&a, now);
         if let (Some(c), Some(h)) = (cmd, &self.host) {
@@ -96,20 +491,28 @@ impl AppView {
         }
         match plan::side_effect(&a, &self.st) {
             Side::None | Side::Relayout => {}
-            // ponytail: window move uses gpui's native loop; shell-state
-            // snapping/dock on drag end is the upgrade (ShellState).
-            Side::StartDrag => window.start_window_move(),
+            Side::StartDrag => match (self.sh.as_mut(), nw_winctl::cursor_pos()) {
+                (Some(sh), Some(c)) => sh.drag = Some(plan::Drag::new(c, self.st.mode)),
+                _ => window.start_window_move(),
+            },
             Side::Scale(save) => {
                 set_zoom(self.st.scale as f32);
-                if let (Some(v), Some(h)) = (save, &self.host) {
-                    h.ui.send(serde_json::json!({"cmd": "scale", "value": v}));
+                if let Some(v) = save {
+                    if let Some(h) = &self.host {
+                        h.ui.send(json!({"cmd": "scale", "value": v}));
+                    }
+                    if let Some(sh) = self.sh.as_mut() {
+                        let fx = sh.state.set_scale(&json!(v));
+                        self.run_fx(fx, cx);
+                    }
                 }
             }
             Side::SavePicks(p) => {
                 plan::save_picks(&plan::picks_path(&self.data_dir), &p);
             }
             Side::Pets(op) => {
-                self.pets.apply(&op);
+                self.pets.borrow_mut().apply(&op);
+                self.overlay.sync(&self.pets, cx);
             }
             Side::UpdateAccept => {
                 if let Some(u) = &self.updater {
@@ -156,7 +559,7 @@ impl AppView {
                     nw_screen_full::net_cards(&s, cxs, window, app),
                     nw_screen_full::checks_card(&s, cxs, window, app),
                     nw_screen_ai::ai_card(&s, accounts, cxs, window, app),
-                    nw_screen_pets::pets_card(&s, &self.pets, cxs, window, app),
+                    nw_screen_pets::pets_card(&s, &self.pets.borrow(), cxs, window, app),
                 ];
                 if s.update.is_some() {
                     v.push(nw_screen_chrome::update_prompt(&s, cxs, window, app));
@@ -197,7 +600,10 @@ impl Render for AppView {
             let fit = plan::fit_scale(
                 (f64::from(want.0), f64::from(want.1)),
                 self.st.scale,
-                (f64::from(f32::from(a.width)), f64::from(f32::from(a.height))),
+                (
+                    f64::from(f32::from(a.width)),
+                    f64::from(f32::from(a.height)),
+                ),
             );
             if self.st.fit_max != Some(fit) {
                 self.st.fit_max = Some(fit);
@@ -210,7 +616,17 @@ impl Render for AppView {
         }
         if want.0 > 1.0 && want.1 > 1.0 && want != self.last_size {
             self.last_size = want;
-            window.resize(size(px(want.0), px(want.1)));
+            match self.sh.as_mut() {
+                Some(sh) => {
+                    sh.pending_resize = Some(plan::resize_msg(
+                        f64::from(want.0),
+                        f64::from(want.1),
+                        f64::from(window.scale_factor()),
+                        self.st.mode == Mode::Mini,
+                    ));
+                }
+                None => window.resize(size(px(want.0), px(want.1))),
+            }
         }
         // Content-sized child: no stretch, no shrink, so `measured` is the
         // content and not the (possibly too small) window.
@@ -220,6 +636,27 @@ impl Render for AppView {
             .items_start()
             .justify_start()
             .when(backdrop, |d| d.bg(gpui::rgb(0x0b0f16)))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
+                if ev.keystroke.key == "escape"
+                    && let Some(a) = plan::escape_action(&this.st)
+                {
+                    this.act(a, w, cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.sh.as_ref().is_some_and(|s| s.drag.is_some()) {
+                    this.drag_move(ev.pressed_button == Some(MouseButton::Left), cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.drag_end(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.drag_end(cx)),
+            )
             .font(t.font())
             .text_color(t.ink)
             .on_children_prepainted(move |b: Vec<Bounds<gpui::Pixels>>, _, app| {
@@ -247,7 +684,7 @@ fn initial_size(mode: Mode, scale: f64) -> gpui::Size<gpui::Pixels> {
 }
 
 /// Entry from `main` for every widget run mode.
-pub fn run(run: Run) {
+pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
     let fake = run.fake();
     let (shot, scenario) = match &run {
         Run::Shot { png, scenario } => (Some(png.clone()), Some(scenario.clone())),
@@ -257,6 +694,7 @@ pub fn run(run: Run) {
     let hidden = matches!(run, Run::Normal { hidden: true, .. });
 
     let cfg = nw_core::Config::load_default();
+    let fs_enabled = nw_shelllogic::fullscreen_hide_enabled(&cfg);
     let data_dir = if fake {
         std::env::temp_dir().join("net-watch-fake")
     } else {
@@ -264,7 +702,24 @@ pub fn run(run: Run) {
     };
     let _ = std::fs::create_dir_all(&data_dir);
 
-    let (st, host) = match &scenario {
+    // Restore the saved spot (main.js:853-1000); shot runs keep fixed geometry.
+    let shell0 = shot.is_none().then(|| {
+        let saved = read_saved(&data_dir.join(POS_FILE_NAME));
+        ShellState::startup(saved.as_ref(), &nw_winctl::displays())
+    });
+    let (show_tx, show_rx) = std::sync::mpsc::channel::<()>();
+    if let Some(w) = waiter {
+        std::thread::spawn(move || {
+            while w.wait(None) {
+                if show_tx.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let mut show_rx = Some(show_rx);
+
+    let (mut st, host) = match &scenario {
         Some(name) => {
             let mut st = fixtures::by_name(name, now_ms()).unwrap_or_else(|| {
                 eprintln!("unknown scenario {name}");
@@ -282,6 +737,14 @@ pub fn run(run: Run) {
             (st, Some(nw_host::start(HostOptions { cfg, fake })))
         }
     };
+
+    if let Some((_, start)) = &shell0 {
+        st.edge = start.edge;
+        st.scale = start.scale;
+        if start.tab {
+            st.mode = Mode::Mini;
+        }
+    }
 
     gpui_platform::application().run(move |app: &mut App| {
         app.set_global(Theme::NET_WATCH);
@@ -310,9 +773,13 @@ pub fn run(run: Run) {
             ..Default::default()
         };
         let data_dir2 = data_dir.clone();
-        let handle = app.open_window(opts, move |_, cx| {
+        let handle = app.open_window(opts, move |window, cx| {
+            let hwnd = hwnd_of(window);
             cx.new(move |cx: &mut Context<AppView>| {
-                let mut v = AppView::new(st, host, data_dir2);
+                let mut v = AppView::new(st, host, data_dir2, cx.focus_handle());
+                if let (Some((state, start)), Some(hwnd)) = (shell0, hwnd) {
+                    v.init_shell(hwnd, state, start.bounds, fs_enabled, show_rx.take());
+                }
                 v.backdrop = !frameless;
                 if !fake
                     && plan::is_velopack_install(
@@ -332,7 +799,7 @@ pub fn run(run: Run) {
                             if v.host.as_ref().is_some_and(|h| h.quit_requested()) {
                                 cx.quit();
                             }
-                            if v.pump() || v.measured.get() != v.last_size {
+                            if v.pump(cx) || v.measured.get() != v.last_size {
                                 cx.notify();
                             }
                         });

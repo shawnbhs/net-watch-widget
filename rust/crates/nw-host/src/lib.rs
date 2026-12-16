@@ -262,7 +262,18 @@ fn handle(cmd: &Value, ctx: &Ctx) {
         ctx.stop();
         return;
     }
-    if ctx.handlers.iter().any(|h| h.handle(cmd)) {
+    // `refresh` wakes BOTH loops (sidecar.py sets refresh_now AND ai_now):
+    // the AI engine returns false for it, the net engine true, so every
+    // engine must see it (wave-4 barrier contract fix, nw-engine-ai report).
+    if name == "refresh" {
+        let mut hit = false;
+        for h in ctx.handlers.iter() {
+            hit |= h.handle(cmd);
+        }
+        if hit {
+            return;
+        }
+    } else if ctx.handlers.iter().any(|h| h.handle(cmd)) {
         return;
     }
     let shown = if name.is_empty() { "(missing)" } else { name };

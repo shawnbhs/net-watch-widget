@@ -11,7 +11,7 @@ use nw_ui_kit::{preview, set_zoom, sx};
 use nw_ui_state::{Cx, fixtures};
 
 /// Scenarios this screen is checked against.
-const SCENARIOS: [&str; 8] = [
+const SCENARIOS: [&str; 9] = [
     "accounts_selected",
     "accounts_login_expired",
     "accounts_add_sheet",
@@ -20,6 +20,7 @@ const SCENARIOS: [&str; 8] = [
     "accounts_remove_confirm",
     "full",
     "booting_empty",
+    "accounts_search_nomatch",
 ];
 
 fn now_ms() -> f64 {
@@ -35,15 +36,21 @@ fn main() {
         eprintln!("unknown scenario {name}; one of {SCENARIOS:?}");
     }
     let boot = now_ms();
-    let Some(state) = fixtures::by_name(&name, boot) else {
+    // Pseudo-scenario: the list screen with a query that matches nothing.
+    let (base, query) = match name.as_str() {
+        "accounts_search_nomatch" => ("accounts_selected", "zzz-nothing"),
+        other => (other, ""),
+    };
+    let Some(mut state) = fixtures::by_name(base, boot) else {
         eprintln!("no fixture {name}");
         std::process::exit(2);
     };
+    state.account_query = query.into();
     set_zoom(state.scale as f32);
     let z = state.scale as f32;
     let (cx, _log) = Cx::recording(boot);
     let ui: Rc<RefCell<Option<AccountsUi>>> = Rc::default();
-    let win = size(388. * z + 2., 230. * z + 8.);
+    let win = size(388. * z + 2., 300. * z + 8.);
     preview::run_preview("nw-screen-accounts preview", win, move |window, app| {
         let mut cx = cx.clone();
         cx.now_ms = now_ms();

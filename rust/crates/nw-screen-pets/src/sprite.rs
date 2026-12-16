@@ -38,7 +38,7 @@ pub fn frame_at(delays: &[f64], t_ms: f64) -> usize {
 }
 
 fn bgra(mut buf: RgbaImage) -> Arc<RenderImage> {
-    for p in buf.chunks_exact_mut(4) {
+    for p in buf.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
     Arc::new(RenderImage::new(vec![Frame::new(buf)]))

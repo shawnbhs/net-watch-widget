@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 gpui.workspace = true
+nw-screen-chrome.workspace = true
 nw-ui-kit.workspace = true
 nw-ui-state.workspace = true
 nw-uilogic.workspace = true

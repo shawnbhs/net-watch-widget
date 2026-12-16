@@ -47,14 +47,12 @@ pub fn filter_accounts<'a>(
         .collect()
 }
 
-/// The account the right pane shows: the selected id, else the first shown row.
-pub fn pick_selected<'a>(
-    all: &'a [Value],
-    shown: &[&'a Value],
-    id: Option<&str>,
-) -> Option<&'a Value> {
+/// The account the right pane shows: the selected id, else the first of ALL
+/// accounts (`accounts.find(..) ?? accounts[0]`, AiAccounts.jsx:1450) -- even
+/// when the search hides it, so the detail never empties while accounts exist.
+pub fn pick_selected<'a>(all: &'a [Value], id: Option<&str>) -> Option<&'a Value> {
     id.and_then(|id| all.iter().find(|a| str_at(a, "id") == id))
-        .or_else(|| shown.first().copied())
+        .or_else(|| all.first())
 }
 
 /// Provider sheet filter (:909-912): name or id.
@@ -291,19 +289,12 @@ mod tests {
     }
 
     #[test]
-    fn selected_falls_back_to_first_shown() {
+    fn selected_falls_back_to_first_account() {
         let a = accts();
-        let shown: Vec<&Value> = a.iter().skip(1).collect();
-        assert_eq!(
-            str_at(pick_selected(&a, &shown, Some("c")).unwrap(), "id"),
-            "c"
-        );
-        assert_eq!(str_at(pick_selected(&a, &shown, None).unwrap(), "id"), "b");
-        assert_eq!(
-            str_at(pick_selected(&a, &shown, Some("gone")).unwrap(), "id"),
-            "b"
-        );
-        assert!(pick_selected(&[], &[], None).is_none());
+        assert_eq!(str_at(pick_selected(&a, Some("c")).unwrap(), "id"), "c");
+        assert_eq!(str_at(pick_selected(&a, None).unwrap(), "id"), "a");
+        assert_eq!(str_at(pick_selected(&a, Some("gone")).unwrap(), "id"), "a");
+        assert!(pick_selected(&[], None).is_none());
     }
 
     #[test]

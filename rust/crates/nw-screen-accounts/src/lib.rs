@@ -310,9 +310,8 @@ fn roster(v: &View, window: &Window, shown: &[&Value], sel: Option<&str>) -> Any
             .text_size(sx(9.5))
             .text_color(t.faint)
             .child(
-                div()
-                    .truncate()
-                    .child(format!("Nothing matches “{}”", s.account_query.trim())),
+                // React wraps the query in full (AiAccounts.jsx:1503), no clip.
+                div().child(format!("Nothing matches “{}”", s.account_query.trim())),
             )
             .child(link(
                 "acct-clear",
@@ -474,7 +473,6 @@ fn detail(v: &View, window: &mut Window, app: &mut App, a: Option<&Value>) -> An
                 .id("acct-name")
                 .flex_1()
                 .min_w_0()
-                .truncate()
                 .text_size(sx(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.ink)
@@ -896,7 +894,7 @@ pub fn accounts(
         Sheet::Rename { id, .. } | Sheet::RemoveConfirm { id } => Some(id.as_str()),
         _ => None,
     };
-    let sel = logic::pick_selected(&all, &shown, pinned.or(s.selected_account.as_deref()));
+    let sel = logic::pick_selected(&all, pinned.or(s.selected_account.as_deref()));
     let sel_row = sel.map(|a| str_at(a, "id"));
     if !matches!(s.sheet, Sheet::AddProvider) {
         ui.prov.buf.borrow_mut().clear();

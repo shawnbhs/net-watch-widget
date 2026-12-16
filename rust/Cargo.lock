@@ -3212,16 +3212,13 @@ dependencies = [
 name = "nw-acct"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "clap",
  "nw-core",
- "nw-credsources",
- "nw-policy",
  "nw-providers",
  "nw-secrets",
  "nw-vault",
  "serde_json",
  "tempfile",
+ "time",
 ]
 
 [[package]]
@@ -3579,6 +3576,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "nw-screen-chrome",
  "nw-ui-kit",
  "nw-ui-state",
  "nw-uilogic",

@@ -10,6 +10,7 @@ name = "net-watch"
 path = "src/main.rs"
 
 [dependencies]
+nw-host.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 nw-core.workspace = true
@@ -23,9 +24,6 @@ nw-winctl.workspace = true
 nw-ppi.workspace = true
 nw-updater.workspace = true
 nw-pets-engine.workspace = true
-nw-engine-net.workspace = true
-nw-engine-ai.workspace = true
-nw-billing.workspace = true
 nw-acct.workspace = true
 nw-screen-mini.workspace = true
 nw-screen-compact.workspace = true

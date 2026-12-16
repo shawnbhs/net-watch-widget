@@ -3234,11 +3234,9 @@ dependencies = [
  "gpui_platform",
  "log",
  "nw-acct",
- "nw-billing",
  "nw-bus",
  "nw-core",
- "nw-engine-ai",
- "nw-engine-net",
+ "nw-host",
  "nw-pets-engine",
  "nw-ppi",
  "nw-screen-accounts",
@@ -3363,6 +3361,25 @@ version = "0.1.0"
 dependencies = [
  "ipnet",
  "nw-core",
+]
+
+[[package]]
+name = "nw-host"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "log",
+ "nw-billing",
+ "nw-bus",
+ "nw-core",
+ "nw-engine-ai",
+ "nw-engine-net",
+ "nw-shelllogic",
+ "nw-ui-state",
+ "parking_lot",
+ "serde_json",
+ "tempfile",
+ "time",
 ]
 
 [[package]]

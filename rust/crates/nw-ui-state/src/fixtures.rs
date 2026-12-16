@@ -159,7 +159,8 @@ pub fn ai_wait() -> Value {
     json!({"t": "ai", "status": "wait", "seconds": 540, "reason": "rate limited"})
 }
 
-fn base() -> Vec<Value> {
+/// The full startup message sequence (hello..hist) a healthy engine emits.
+pub fn base() -> Vec<Value> {
     let mut v = vec![
         hello(),
         ready(),

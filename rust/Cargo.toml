@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+  "crates/nw-host",
   "crates/nw-app",
   "crates/nw-winctl",
   "crates/nw-screen-pets",
@@ -132,6 +133,7 @@ nw-screen-chrome = { path = "crates/nw-screen-chrome" }
 nw-screen-pets = { path = "crates/nw-screen-pets" }
 nw-winctl = { path = "crates/nw-winctl" }
 nw-app = { path = "crates/nw-app" }
+nw-host = { path = "crates/nw-host" }
 [profile.release]
 lto = "thin"
 codegen-units = 1

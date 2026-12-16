@@ -1,0 +1,23 @@
+[package]
+name = "nw-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nw-core.workspace = true
+nw-bus.workspace = true
+nw-shelllogic.workspace = true
+nw-engine-net.workspace = true
+nw-engine-ai.workspace = true
+nw-billing.workspace = true
+nw-ui-state.workspace = true
+serde_json.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+crossbeam-channel.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -7,10 +7,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::theme::sx;
 use gpui::{
     AnyElement, AnyView, App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, IntoElement,
     ParentElement, Rgba, SharedString, StyleRefinement, Styled, TimedTransformation,
-    Transformation, Window, div, prelude::*, px, relative, svg,
+    Transformation, Window, div, prelude::*, relative, svg,
 };
 
 use crate::glyphs::{FooterGlyph, MarkKind, Provider, SectionGlyph};
@@ -38,7 +39,7 @@ pub fn glass_text(text: impl Into<SharedString>, t: &Theme) -> AnyElement {
             .child(
                 div()
                     .absolute()
-                    .top(px(1.))
+                    .top(sx(1.))
                     .left_0()
                     .right_0()
                     .text_color(sh)
@@ -61,18 +62,18 @@ impl Render for Tip {
         let t = Theme::of(cx);
         div()
             .font(t.font())
-            .text_size(px(size::ROW_LABEL))
+            .text_size(sx(size::ROW_LABEL))
             .line_height(relative(1.4))
             .text_color(t.ink)
             .bg(t.tooltip_bg)
             .border_1()
             .border_color(t.edge)
-            .rounded(px(radius::MD))
-            .px(px(8.))
-            .py(px(4.))
-            .max_w(px(280.))
+            .rounded(sx(radius::MD))
+            .px(sx(8.))
+            .py(sx(4.))
+            .max_w(sx(280.))
             .shadow(vec![
-                BoxShadow::new(px(0.), px(4.), gpui::black().opacity(0.35)).blur_radius(px(12.)),
+                BoxShadow::new(sx(0.), sx(4.), gpui::black().opacity(0.35)).blur_radius(sx(12.)),
             ])
             .child(self.text.clone())
     }
@@ -163,7 +164,7 @@ impl RenderOnce for Card {
             b: bg[2],
             a: bg[3],
         };
-        let sheen = BoxShadow::new(px(0.), px(1.), t.sheen.into()).inset();
+        let sheen = BoxShadow::new(sx(0.), sx(1.), t.sheen.into()).inset();
         let mut shadows = vec![sheen.clone()];
 
         if self.alert {
@@ -177,12 +178,12 @@ impl RenderOnce for Card {
                 let frac = (elapsed.as_secs_f32() / ALERT_PULSE.as_secs_f32()).fract();
                 let (flood, spread, ring) = motion::alert_frame(motion::ease_out(frac));
                 shadows = vec![
-                    BoxShadow::new(px(0.), px(0.), t.warn.opacity(flood).into())
-                        .spread_radius(px(400.))
+                    BoxShadow::new(sx(0.), sx(0.), t.warn.opacity(flood).into())
+                        .spread_radius(sx(400.))
                         .inset(),
                     sheen,
-                    BoxShadow::new(px(0.), px(0.), t.warn.opacity(ring).into())
-                        .spread_radius(px(spread)),
+                    BoxShadow::new(sx(0.), sx(0.), t.warn.opacity(ring).into())
+                        .spread_radius(sx(spread)),
                 ];
                 // alert_frame alphas are absolute; warn is opaque so opacity(a) == a.
                 window.request_animation_frame();
@@ -203,7 +204,7 @@ impl RenderOnce for Card {
         self.base
             .id(self.id)
             .relative()
-            .rounded(px(radius::CARD))
+            .rounded(sx(radius::CARD))
             .border_1()
             .border_color(if self.alert { t.warn } else { t.edge })
             .bg(bg)
@@ -214,7 +215,7 @@ impl RenderOnce for Card {
 
 /// Two cards side by side (Glass.jsx:34-36): `grid grid-cols-2 gap-2`.
 pub fn pair() -> Div {
-    div().grid().grid_cols(2).gap(px(space::GAP))
+    div().grid().grid_cols(2).gap(sx(space::GAP))
 }
 
 // ------------------------------------------------------------------ card head
@@ -259,16 +260,16 @@ impl RenderOnce for CardHead {
         div()
             .flex()
             .items_center()
-            .gap(px(space::GAP))
-            .px(px(space::CARD_X))
-            .pt(px(pt))
-            .pb(px(pb))
+            .gap(sx(space::GAP))
+            .px(sx(space::CARD_X))
+            .pt(sx(pt))
+            .pb(sx(pb))
             .when_some(self.icon, |d, g| d.child(SectionIcon::new(g)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(size::HEAD))
+                    .text_size(sx(size::HEAD))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.muted)
                     .child(glass_text(self.label.to_uppercase(), &t)),
@@ -317,14 +318,14 @@ impl RenderOnce for Figure {
         let accent2 = t.accent_2;
         div()
             .id(self.id)
-            .px(px(space::CARD_X))
-            .text_size(px(size::FIGURE))
+            .px(sx(space::CARD_X))
+            .text_size(sx(size::FIGURE))
             .font_weight(FontWeight::SEMIBOLD)
             .font_features(tabular())
             .truncate()
             .when_some(self.on_copy, move |d, f| {
                 d.cursor_pointer()
-                    .rounded(px(radius::MD))
+                    .rounded(sx(radius::MD))
                     .hover(move |s| s.text_color(accent2))
                     .on_click(move |e, w, cx| f(e, w, cx))
             })
@@ -416,7 +417,7 @@ impl RenderOnce for Row {
         let value = div()
             .flex_1()
             .min_w_0()
-            .text_size(px(size::ROW_VALUE))
+            .text_size(sx(size::ROW_VALUE))
             .font_weight(FontWeight::MEDIUM)
             .text_color(self.tone.unwrap_or(t.ink))
             .when(self.mono, |d| d.font_features(tabular()))
@@ -435,12 +436,12 @@ impl RenderOnce for Row {
             .id(self.id)
             .flex()
             .items_start()
-            .gap(px(space::GAP))
-            .px(px(space::CARD_X))
-            .py(px(2.))
+            .gap(sx(space::GAP))
+            .px(sx(space::CARD_X))
+            .py(sx(2.))
             .when_some(self.on_copy, |d, f| {
                 d.cursor_pointer()
-                    .rounded(px(radius::MD))
+                    .rounded(sx(radius::MD))
                     .hover(|s| s.bg(white(0.10)))
                     .on_click(move |e, w, cx| f(e, w, cx))
             })
@@ -448,9 +449,9 @@ impl RenderOnce for Row {
             .child(
                 div()
                     .flex_shrink_0()
-                    .w(px(self.label_w))
-                    .pt(px(0.5))
-                    .text_size(px(size::ROW_LABEL))
+                    .w(sx(self.label_w))
+                    .pt(sx(0.5))
+                    .text_size(sx(size::ROW_LABEL))
                     .text_color(t.muted)
                     .truncate()
                     .child(glass_text(self.label, &t)),
@@ -488,18 +489,18 @@ impl RenderOnce for Cell {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = Theme::of(cx);
         div()
-            .px(px(space::CARD_X))
-            .py(px(3.))
+            .px(sx(space::CARD_X))
+            .py(sx(3.))
             .child(
                 div()
-                    .text_size(px(size::CELL_LABEL))
+                    .text_size(sx(size::CELL_LABEL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.faint)
                     .child(glass_text(self.label.to_uppercase(), &t)),
             )
             .child(
                 div()
-                    .text_size(px(size::ROW_LABEL))
+                    .text_size(sx(size::ROW_LABEL))
                     .font_weight(FontWeight::MEDIUM)
                     .line_height(relative(1.375))
                     .whitespace_normal()
@@ -546,13 +547,13 @@ impl RenderOnce for Pill {
         div()
             .id(self.id)
             .flex_shrink_0()
-            .rounded(px(radius::PILL))
+            .rounded(sx(radius::PILL))
             .border_1()
             .border_color(t.edge_soft)
             .bg(white(0.08))
-            .px(px(10.))
-            .py(px(4.))
-            .text_size(px(size::PILL))
+            .px(sx(10.))
+            .py(sx(4.))
+            .text_size(sx(size::PILL))
             .line_height(relative(1.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink_2)
@@ -602,16 +603,16 @@ impl RenderOnce for PrimaryButton {
         div()
             .id(self.id)
             .flex_shrink_0()
-            .rounded(px(radius::PILL))
+            .rounded(sx(radius::PILL))
             .border_1()
             .border_color(white(0.35))
             .bg(t.primary_fill(1.0))
             .shadow(vec![
-                BoxShadow::new(px(0.), px(1.), white(0.35).into()).inset(),
+                BoxShadow::new(sx(0.), sx(1.), white(0.35).into()).inset(),
             ])
-            .px(px(12.))
-            .py(px(4.))
-            .text_size(px(size::PILL))
+            .px(sx(12.))
+            .py(sx(4.))
+            .text_size(sx(size::PILL))
             .line_height(relative(1.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(gpui::white())
@@ -684,7 +685,7 @@ impl RenderOnce for IconButton {
         };
         let icon = svg()
             .data(self.glyph.svg())
-            .size(px(13.))
+            .size(sx(13.))
             .text_color(self.tone.unwrap_or(t.ink))
             .when(self.spinning, |s| {
                 s.with_timed_transformation(TimedTransformation::rotation(
@@ -698,7 +699,7 @@ impl RenderOnce for IconButton {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .size(px(26.))
+            .size(sx(26.))
             .rounded_full()
             .border_1()
             .border_color(border)
@@ -743,11 +744,11 @@ impl RenderOnce for NetDot {
         let c = net_dot_colour(&t, self.up, self.busy);
         div()
             .flex_shrink_0()
-            .size(px(6.))
+            .size(sx(6.))
             .rounded_full()
             .bg(c)
             .shadow(vec![
-                BoxShadow::new(px(0.), px(0.), c.into()).blur_radius(px(6.)),
+                BoxShadow::new(sx(0.), sx(0.), c.into()).blur_radius(sx(6.)),
             ])
     }
 }
@@ -808,14 +809,14 @@ impl RenderOnce for CountryChip {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .w(px(w))
-            .h(px(h))
-            .rounded(px(radius::CHIP))
+            .w(sx(w))
+            .h(sx(h))
+            .rounded(sx(radius::CHIP))
             .border_1()
             .border_color(t.edge_soft)
             .bg(if valid { t.badge } else { white(0.10) })
             .text_color(if valid { t.ink } else { t.faint })
-            .text_size(px(fs))
+            .text_size(sx(fs))
             .line_height(relative(1.0))
             .font_weight(FontWeight::BOLD)
             .tooltip(tooltip(title))
@@ -852,12 +853,12 @@ impl RenderOnce for SectionIcon {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .size(px(self.size))
+            .size(sx(self.size))
             .rounded_full()
             .border_1()
             .border_color(t.edge_soft)
             .bg(t.badge)
-            .child(svg().data(self.glyph.svg()).size(px(g)).text_color(t.ink))
+            .child(svg().data(self.glyph.svg()).size(sx(g)).text_color(t.ink))
     }
 }
 
@@ -911,32 +912,32 @@ impl RenderOnce for ProviderIcon {
         let mark: AnyElement = match self.provider.kind() {
             MarkKind::Letter(text) => div()
                 .absolute()
-                .left(px(2.5 * k))
-                .top(px(2.5 * k))
-                .size(px(19.0 * k))
-                .rounded(px(5.0 * k))
+                .left(sx(2.5 * k))
+                .top(sx(2.5 * k))
+                .size(sx(19.0 * k))
+                .rounded(sx(5.0 * k))
                 .bg(accent.opacity(0.16))
-                .border(px(1.5 * k))
+                .border(sx(1.5 * k))
                 .border_color(accent.opacity(0.55))
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_color(accent)
                 .font_weight(FontWeight::BOLD)
-                .text_size(px(if text.len() > 1 { 9.0 } else { 12.0 } * k))
+                .text_size(sx(if text.len() > 1 { 9.0 } else { 12.0 } * k))
                 .line_height(relative(1.0))
                 .child(text)
                 .into_any_element(),
             _ => svg()
                 .data(self.provider.svg().unwrap_or_default())
-                .size(px(s))
+                .size(sx(s))
                 .text_color(accent)
                 .into_any_element(),
         };
         let base = div()
             .relative()
             .flex_shrink_0()
-            .size(px(s))
+            .size(sx(s))
             .when(self.muted, |d| d.opacity(0.45))
             .child(mark);
         match self.id {

@@ -3209,6 +3209,82 @@ dependencies = [
 ]
 
 [[package]]
+name = "nw-acct"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "nw-core",
+ "nw-credsources",
+ "nw-policy",
+ "nw-providers",
+ "nw-secrets",
+ "nw-vault",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "nw-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "gpui",
+ "gpui_platform",
+ "log",
+ "nw-acct",
+ "nw-billing",
+ "nw-bus",
+ "nw-core",
+ "nw-engine-ai",
+ "nw-engine-net",
+ "nw-pets-engine",
+ "nw-ppi",
+ "nw-screen-accounts",
+ "nw-screen-ai",
+ "nw-screen-chrome",
+ "nw-screen-compact",
+ "nw-screen-full",
+ "nw-screen-mini",
+ "nw-screen-pets",
+ "nw-shelllogic",
+ "nw-ui-kit",
+ "nw-ui-state",
+ "nw-uilogic",
+ "nw-updater",
+ "nw-winctl",
+ "nw-winshell",
+ "parking_lot",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "nw-billing"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "nw-bus",
+ "nw-core",
+ "nw-shelllogic",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "nw-bus"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "serde_json",
+]
+
+[[package]]
 name = "nw-core"
 version = "0.1.0"
 dependencies = [
@@ -3230,6 +3306,53 @@ dependencies = [
  "tempfile",
  "time",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "nw-engine-ai"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "log",
+ "nw-bus",
+ "nw-core",
+ "nw-credsources",
+ "nw-geo",
+ "nw-login",
+ "nw-policy",
+ "nw-providers",
+ "nw-secrets",
+ "nw-transport",
+ "nw-vault",
+ "parking_lot",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+]
+
+[[package]]
+name = "nw-engine-net"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "log",
+ "nw-bus",
+ "nw-core",
+ "nw-geo",
+ "nw-hw",
+ "nw-lookup",
+ "nw-netcut",
+ "nw-netprobe",
+ "nw-shelllogic",
+ "nw-winshell",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "ureq",
 ]
 
 [[package]]
@@ -3307,13 +3430,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "flate2",
- "gif",
  "image",
- "serde",
  "serde_json",
  "tempfile",
- "tiny-skia",
 ]
 
 [[package]]
@@ -3366,6 +3485,98 @@ dependencies = [
 ]
 
 [[package]]
+name = "nw-screen-accounts"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "nw-ui-kit",
+ "nw-ui-state",
+ "nw-uilogic",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "nw-screen-ai"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "nw-ui-kit",
+ "nw-ui-state",
+ "nw-uilogic",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "nw-screen-chrome"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "nw-ui-kit",
+ "nw-ui-state",
+ "nw-uilogic",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "nw-screen-compact"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "nw-ui-kit",
+ "nw-ui-state",
+ "nw-uilogic",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "nw-screen-full"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "nw-ui-kit",
+ "nw-ui-state",
+ "nw-uilogic",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "nw-screen-mini"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "nw-ui-kit",
+ "nw-ui-state",
+ "nw-uilogic",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "nw-screen-pets"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "image",
+ "nw-pets-engine",
+ "nw-ui-kit",
+ "nw-ui-state",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "nw-secrets"
 version = "0.1.0"
 dependencies = [
@@ -3412,6 +3623,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nw-ui-state"
+version = "0.1.0"
+dependencies = [
+ "nw-bus",
+ "nw-shelllogic",
+ "nw-uilogic",
+ "nw-updater",
+ "serde_json",
+]
+
+[[package]]
 name = "nw-uilogic"
 version = "0.1.0"
 dependencies = [
@@ -3441,6 +3663,17 @@ dependencies = [
  "thiserror",
  "time",
  "uuid",
+]
+
+[[package]]
+name = "nw-winctl"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "nw-ppi",
+ "nw-shelllogic",
+ "tempfile",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -4607,6 +4840,15 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
+
+[[package]]
+name = "secrecy"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "self_cell"

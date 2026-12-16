@@ -14,14 +14,17 @@ pub mod glyphs;
 pub mod live;
 pub mod meters;
 pub mod motion;
+pub mod preview;
 pub mod scroll;
+#[cfg(windows)]
+pub mod shot;
 pub mod theme;
 pub mod widgets;
 
 pub use glyphs::{FooterGlyph, MarkKind, Provider, SectionGlyph};
 pub use meters::{Bar, Meter, Ring, meter_text, ring_title};
 pub use scroll::FadeScroll;
-pub use theme::{Hue, Surface, Theme};
+pub use theme::{Hue, Surface, Theme, set_zoom, sx, zoom};
 pub use widgets::{
     Card, CardHead, Cell, CountryChip, Figure, IconButton, NetDot, Pill, PrimaryButton,
     ProviderIcon, Row, SectionIcon, Tip, glass_text, pair, tooltip,

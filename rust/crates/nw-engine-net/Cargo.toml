@@ -1,0 +1,27 @@
+[package]
+name = "nw-engine-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nw-core.workspace = true
+nw-bus.workspace = true
+nw-geo.workspace = true
+nw-lookup.workspace = true
+nw-netprobe.workspace = true
+nw-hw.workspace = true
+nw-netcut.workspace = true
+nw-winshell.workspace = true
+nw-shelllogic.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+time.workspace = true
+log.workspace = true
+crossbeam-channel.workspace = true
+ureq.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

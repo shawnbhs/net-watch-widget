@@ -7,6 +7,31 @@ use gpui::{
 };
 use gpui::{linear_color_stop, linear_gradient};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+// ------------------------------------------------------------------ zoom
+
+/// Widget zoom (App.jsx `style.zoom = scale`, F5 §10.1: "zoom, not reflow").
+/// Every kit length goes through [`sx`], so one store re-scales the whole UI.
+/// Stored as f32 bits; default 1.0. The app sets it before each frame.
+static ZOOM_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// Current zoom (1.0 = 100 %).
+pub fn zoom() -> f32 {
+    f32::from_bits(ZOOM_BITS.load(Ordering::Relaxed))
+}
+
+/// Set the zoom; non-finite or <= 0 is ignored.
+pub fn set_zoom(z: f32) {
+    if z.is_finite() && z > 0.0 {
+        ZOOM_BITS.store(z.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// A design-px length at the current zoom: `px(v * zoom())`.
+pub fn sx(v: f32) -> gpui::Pixels {
+    gpui::px(v * zoom())
+}
 
 /// `rgba()` as a const: channels 0-255, alpha 0-1.
 pub const fn c(r: u8, g: u8, b: u8, a: f32) -> Rgba {

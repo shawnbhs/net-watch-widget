@@ -2,9 +2,10 @@
 //! all animating 500ms `cubic-bezier(0.22,1,0.36,1)` with the first value
 //! seeded instantly (`useSeededValue`, Bar.jsx:17-41).
 
+use crate::theme::sx;
 use gpui::{
     App, Background, ElementId, FontWeight, IntoElement, LineCap, LineJoin, PathBuilder, PathStyle,
-    Pixels, Point, Rgba, SharedString, StrokeOptions, Window, canvas, div, point, prelude::*, px,
+    Pixels, Point, Rgba, SharedString, StrokeOptions, Window, canvas, div, point, prelude::*,
     relative,
 };
 
@@ -67,7 +68,7 @@ impl RenderOnce for Bar {
         let fill = self.tone.unwrap_or_else(|| t.bar_fill_default());
         div()
             .id(self.id)
-            .h(px(6.))
+            .h(sx(6.))
             .w_full()
             .overflow_hidden()
             .rounded_full()
@@ -184,23 +185,23 @@ fn arc_path(origin: Point<Pixels>, frac: f32, width: f32, round: bool) -> Option
         // angle 0 = top, clockwise (y-down)
         let th = a * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
         point(
-            origin.x + px(MID + R * th.cos()),
-            origin.y + px(MID + R * th.sin()),
+            origin.x + sx(MID + R * th.cos()),
+            origin.y + sx(MID + R * th.sin()),
         )
     };
-    let mut b = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions {
+    let mut b = PathBuilder::stroke(sx(width)).with_style(PathStyle::Stroke(StrokeOptions {
         line_width: width,
         line_cap: if round { LineCap::Round } else { LineCap::Butt },
         line_join: LineJoin::Round,
         miter_limit: 4.0,
     }));
     b.move_to(at(0.0));
-    let radii = point(px(R), px(R));
+    let radii = point(sx(R), sx(R));
     // split into <=180deg pieces so arc_to never sees a degenerate full turn
     let steps = if frac > 0.5 { 2 } else { 1 };
     for i in 1..=steps {
         let a = frac * i as f32 / steps as f32;
-        b.arc_to(radii, px(0.), false, true, at(a.min(0.99999)));
+        b.arc_to(radii, sx(0.), false, true, at(a.min(0.99999)));
     }
     b.build().ok()
 }
@@ -242,7 +243,7 @@ impl RenderOnce for Ring {
             .id(self.id)
             .relative()
             .flex_shrink_0()
-            .size(px(SIZE))
+            .size(sx(SIZE))
             .flex()
             .items_center()
             .justify_center()
@@ -253,13 +254,13 @@ impl RenderOnce for Ring {
                     move |bounds, _, window, _| {
                         let o = bounds.origin;
                         // track: full circle as two half arcs
-                        let mut tb = PathBuilder::stroke(px(width));
-                        let top = point(o.x + px(MID), o.y + px(MID - R));
-                        let bot = point(o.x + px(MID), o.y + px(MID + R));
-                        let radii = point(px(R), px(R));
+                        let mut tb = PathBuilder::stroke(sx(width));
+                        let top = point(o.x + sx(MID), o.y + sx(MID - R));
+                        let bot = point(o.x + sx(MID), o.y + sx(MID + R));
+                        let radii = point(sx(R), sx(R));
                         tb.move_to(top);
-                        tb.arc_to(radii, px(0.), false, true, bot);
-                        tb.arc_to(radii, px(0.), false, true, top);
+                        tb.arc_to(radii, sx(0.), false, true, bot);
+                        tb.arc_to(radii, sx(0.), false, true, top);
                         tb.close();
                         if let Ok(p) = tb.build() {
                             window.paint_path(p, track);
@@ -272,12 +273,12 @@ impl RenderOnce for Ring {
                 .absolute()
                 .top_0()
                 .left_0()
-                .size(px(SIZE)),
+                .size(sx(SIZE)),
             )
             .child(
                 div()
                     .relative()
-                    .text_size(px(size::ROW_VALUE))
+                    .text_size(sx(size::ROW_VALUE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(relative(1.0))
                     .font_features(tabular())
@@ -348,7 +349,7 @@ impl RenderOnce for Meter {
         let value = finite(self.value);
         div()
             .id(self.id)
-            .min_w(px(72.))
+            .min_w(sx(72.))
             .flex_1()
             .when_some(self.title, |d, tt| d.tooltip(tooltip(tt)))
             .child(
@@ -356,26 +357,26 @@ impl RenderOnce for Meter {
                     .flex()
                     .items_baseline()
                     .justify_between()
-                    .gap(px(4.))
+                    .gap(sx(4.))
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(size::HEAD))
+                            .text_size(sx(size::HEAD))
                             .text_color(t.muted)
                             .child(glass_text(self.label.to_uppercase(), &t)),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(size::ROW_LABEL))
+                            .text_size(sx(size::ROW_LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .font_features(tabular())
                             .text_color(t.pct_tone(value))
                             .child(glass_text(meter_text(value, self.fallback.as_deref()), &t)),
                     ),
             )
-            .child(div().mt(px(4.)).child(bar))
+            .child(div().mt(sx(4.)).child(bar))
     }
 }
 
@@ -437,8 +438,8 @@ mod tests {
     #[test]
     fn ring_geometry() {
         assert!((ring_geom::CIRCUMFERENCE - 76.969).abs() < 0.01);
-        assert!(arc_path(point(px(0.), px(0.)), 0.0, 3.5, true).is_none());
-        assert!(arc_path(point(px(0.), px(0.)), 0.3, 3.5, true).is_some());
-        assert!(arc_path(point(px(0.), px(0.)), 1.0, 3.5, true).is_some());
+        assert!(arc_path(point(sx(0.), sx(0.)), 0.0, 3.5, true).is_none());
+        assert!(arc_path(point(sx(0.), sx(0.)), 0.3, 3.5, true).is_some());
+        assert!(arc_path(point(sx(0.), sx(0.)), 1.0, 3.5, true).is_some());
     }
 }

@@ -1,0 +1,17 @@
+[package]
+name = "nw-screen-compact"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+nw-ui-kit.workspace = true
+nw-ui-state.workspace = true
+nw-uilogic.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+gpui_platform.workspace = true

@@ -12,9 +12,10 @@
 //! Over a flat card fill the result is identical; over live acrylic it is a
 //! tinted band rather than a hole.
 
+use crate::theme::sx;
 use gpui::{
     AnyElement, App, ElementId, IntoElement, ParentElement, Rgba, ScrollHandle, Styled, Window,
-    div, linear_color_stop, linear_gradient, prelude::*, px,
+    div, linear_color_stop, linear_gradient, prelude::*,
 };
 
 use crate::live;
@@ -110,11 +111,11 @@ impl RenderOnce for FadeScroll {
                 div()
                     .id(child_id(&self.id, "list"))
                     .w_full()
-                    .max_h(px(self.max_h))
+                    .max_h(sx(self.max_h))
                     .overflow_y_scroll()
                     .track_scroll(&handle)
                     // scrollbar-gutter: stable (index.css:410-418)
-                    .pr(px(space::SCROLLBAR))
+                    .pr(sx(space::SCROLLBAR))
                     .children(self.children),
             )
             .when(ft > 0.01, |d| {
@@ -124,7 +125,7 @@ impl RenderOnce for FadeScroll {
                         .top_0()
                         .left_0()
                         .right_0()
-                        .h(px(ft))
+                        .h(sx(ft))
                         .bg(linear_gradient(
                             180.0,
                             linear_color_stop(to, 0.0),
@@ -133,7 +134,7 @@ impl RenderOnce for FadeScroll {
                 )
             })
             .when(fb > 0.01, |d| {
-                d.child(div().absolute().bottom_0().left_0().right_0().h(px(fb)).bg(
+                d.child(div().absolute().bottom_0().left_0().right_0().h(sx(fb)).bg(
                     linear_gradient(
                         0.0,
                         linear_color_stop(to, 0.0),
@@ -147,9 +148,9 @@ impl RenderOnce for FadeScroll {
                         .id(child_id(&self.id, "thumb"))
                         .absolute()
                         .right_0()
-                        .top(px(y))
-                        .w(px(space::SCROLLBAR))
-                        .h(px(h))
+                        .top(sx(y))
+                        .w(sx(space::SCROLLBAR))
+                        .h(sx(h))
                         .rounded_full()
                         .bg(thumb_rest)
                         .hover(move |s| s.bg(thumb_hover)),

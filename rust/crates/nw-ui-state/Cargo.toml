@@ -1,0 +1,13 @@
+[package]
+name = "nw-ui-state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+nw-bus.workspace = true
+nw-uilogic.workspace = true
+nw-shelllogic.workspace = true
+nw-updater.workspace = true

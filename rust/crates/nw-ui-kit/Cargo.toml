@@ -7,13 +7,13 @@ publish.workspace = true
 
 [dependencies]
 gpui.workspace = true
+gpui_platform.workspace = true
 serde.workspace = true
+image.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 serde_json.workspace = true
-gpui_platform.workspace = true
-image.workspace = true
-
-[target.'cfg(windows)'.dev-dependencies]
-windows.workspace = true

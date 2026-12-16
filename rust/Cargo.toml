@@ -1,6 +1,19 @@
 [workspace]
 resolver = "3"
 members = [
+  "crates/nw-app",
+  "crates/nw-winctl",
+  "crates/nw-screen-pets",
+  "crates/nw-screen-chrome",
+  "crates/nw-screen-accounts",
+  "crates/nw-screen-ai",
+  "crates/nw-screen-full",
+  "crates/nw-screen-compact",
+  "crates/nw-screen-mini",
+  "crates/nw-acct",
+  "crates/nw-billing",
+  "crates/nw-engine-ai",
+  "crates/nw-engine-net",
   "crates/nw-core",
   "crates/nw-geo",
   "crates/nw-transport",
@@ -22,6 +35,8 @@ members = [
   "crates/nw-vault",
   "crates/nw-petgen",
   "crates/nw-login",
+  "crates/nw-bus",
+  "crates/nw-ui-state",
 ]
 
 [workspace.package]
@@ -63,8 +78,10 @@ webpki-roots = "1.0.12"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 tiny-skia = "0.12.0"
 flate2 = "1.1.11"
+winresource = "0.1.34"
 velopack = "1.2.161"
 gpui = "0.3.0"
+raw-window-handle = "0.6.2"
 gpui_platform = "0.3.0"
 windows = { version = "0.101.0", features = [
   "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Memory",
@@ -76,7 +93,7 @@ windows = { version = "0.101.0", features = [
   "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation",
   "Win32_System_RemoteDesktop", "Win32_System_Power", "Win32_System_IO", "Win32_System_Console",
   "Win32_System_ProcessStatus", "Win32_Storage_FileSystem", "Win32_Devices_Display",
-  "Win32_Devices_DeviceAndDriverInstallation", "Win32_System_LibraryLoader", "Win32_System_Pipes",
+  "Win32_Devices_DeviceAndDriverInstallation", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_Storage_Xps",
   "UI_Notifications", "Data_Xml_Dom", "Foundation",
 ] }
 nw-core = { path = "crates/nw-core" }
@@ -99,7 +116,22 @@ nw-updater = { path = "crates/nw-updater" }
 nw-providers = { path = "crates/nw-providers" }
 nw-vault = { path = "crates/nw-vault" }
 nw-login = { path = "crates/nw-login" }
+nw-bus = { path = "crates/nw-bus" }
+nw-ui-state = { path = "crates/nw-ui-state" }
 
+nw-engine-net = { path = "crates/nw-engine-net" }
+nw-engine-ai = { path = "crates/nw-engine-ai" }
+nw-billing = { path = "crates/nw-billing" }
+nw-acct = { path = "crates/nw-acct" }
+nw-screen-mini = { path = "crates/nw-screen-mini" }
+nw-screen-compact = { path = "crates/nw-screen-compact" }
+nw-screen-full = { path = "crates/nw-screen-full" }
+nw-screen-ai = { path = "crates/nw-screen-ai" }
+nw-screen-accounts = { path = "crates/nw-screen-accounts" }
+nw-screen-chrome = { path = "crates/nw-screen-chrome" }
+nw-screen-pets = { path = "crates/nw-screen-pets" }
+nw-winctl = { path = "crates/nw-winctl" }
+nw-app = { path = "crates/nw-app" }
 [profile.release]
 lto = "thin"
 codegen-units = 1

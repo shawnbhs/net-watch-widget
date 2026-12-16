@@ -1,6 +1,7 @@
 //! net-watch: the Rust/GPUI Net Watch widget binary.
 
 mod app;
+mod overlay;
 mod cli;
 mod logger;
 mod plan;

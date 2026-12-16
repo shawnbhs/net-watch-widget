@@ -42,6 +42,8 @@ pub struct AppView {
     /// Measured content size (logical px), written by the prepaint hook.
     measured: Rc<Cell<(f32, f32)>>,
     last_size: (f32, f32),
+    /// Shot mode: window is opaque (PrintWindow), so paint a dark backdrop.
+    backdrop: bool,
 }
 
 impl AppView {
@@ -62,6 +64,7 @@ impl AppView {
             data_dir,
             measured: Rc::new(Cell::new((0.0, 0.0))),
             last_size: (0.0, 0.0),
+            backdrop: false,
         }
     }
 
@@ -171,6 +174,7 @@ impl Render for AppView {
         set_zoom(self.st.scale as f32);
         let t = Theme::of(cx);
         let me = cx.entity().downgrade();
+        let me2 = me.clone();
         let dispatch: nw_ui_kit::Dispatch<Action> = Rc::new(move |a, w, app| {
             if let Some(e) = me.upgrade() {
                 e.update(app, |v, cx| v.act(a, w, cx));
@@ -185,20 +189,51 @@ impl Render for AppView {
         let measured = self.measured.clone();
         // Window follows content (React's ResizeObserver, App.jsx:307).
         let want = measured.get();
+        // fitScale (App.jsx:221-232): the ceiling keeps the widget on screen.
+        if want.0 > 1.0
+            && let Some(d) = window.display(cx)
+        {
+            let a = d.visible_bounds().size;
+            let fit = plan::fit_scale(
+                (f64::from(want.0), f64::from(want.1)),
+                self.st.scale,
+                (f64::from(f32::from(a.width)), f64::from(f32::from(a.height))),
+            );
+            if self.st.fit_max != Some(fit) {
+                self.st.fit_max = Some(fit);
+                let c = nw_ui_state::clamp_scale(self.st.scale, Some(fit));
+                if c != self.st.scale {
+                    self.st.scale = c;
+                    cx.notify();
+                }
+            }
+        }
         if want.0 > 1.0 && want.1 > 1.0 && want != self.last_size {
             self.last_size = want;
             window.resize(size(px(want.0), px(want.1)));
-            window.refresh();
         }
+        // Content-sized child: no stretch, no shrink, so `measured` is the
+        // content and not the (possibly too small) window.
+        let backdrop = self.backdrop;
         div()
+            .flex()
+            .items_start()
+            .justify_start()
+            .when(backdrop, |d| d.bg(gpui::rgb(0x0b0f16)))
             .font(t.font())
             .text_color(t.ink)
-            .on_children_prepainted(move |b: Vec<Bounds<gpui::Pixels>>, _, _| {
+            .on_children_prepainted(move |b: Vec<Bounds<gpui::Pixels>>, _, app| {
                 if let Some(b) = b.first() {
-                    measured.set((f32::from(b.size.width), f32::from(b.size.height)));
+                    let m = (f32::from(b.size.width), f32::from(b.size.height));
+                    if measured.get() != m {
+                        measured.set(m);
+                        if let Some(e) = me2.upgrade() {
+                            e.update(app, |_, cx| cx.notify());
+                        }
+                    }
                 }
             })
-            .child(shell)
+            .child(div().flex_none().child(shell))
     }
 }
 
@@ -278,6 +313,7 @@ pub fn run(run: Run) {
         let handle = app.open_window(opts, move |_, cx| {
             cx.new(move |cx: &mut Context<AppView>| {
                 let mut v = AppView::new(st, host, data_dir2);
+                v.backdrop = !frameless;
                 if !fake
                     && plan::is_velopack_install(
                         &std::env::current_exe().unwrap_or_default(),
@@ -296,7 +332,7 @@ pub fn run(run: Run) {
                             if v.host.as_ref().is_some_and(|h| h.quit_requested()) {
                                 cx.quit();
                             }
-                            if v.pump() {
+                            if v.pump() || v.measured.get() != v.last_size {
                                 cx.notify();
                             }
                         });

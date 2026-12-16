@@ -201,7 +201,18 @@ impl RenderOnce for Card {
             }
         }
 
+        let rect_id = self.id.clone();
         self.base
+            .child(
+                // Publishes this card's window-space bounds for frost panes,
+                // click-through and pet walkways (App.jsx getBoundingClientRect).
+                gpui::canvas(
+                    move |bounds, _window, cx| card_rects::record(cx, rect_id, bounds),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .id(self.id)
             .relative()
             .rounded(sx(radius::CARD))
@@ -210,6 +221,27 @@ impl RenderOnce for Card {
             .bg(bg)
             .shadow(shadows)
             .opacity(opacity)
+    }
+}
+
+/// Card rects of the frame being painted, keyed by card id. The app takes the
+/// map after each paint (`take`) and feeds panes / click-through / pets.
+pub mod card_rects {
+    use gpui::{App, Bounds, ElementId, Global, Pixels};
+
+    #[derive(Default)]
+    pub struct CardRects(pub Vec<(ElementId, Bounds<Pixels>)>);
+    impl Global for CardRects {}
+
+    pub fn record(cx: &mut App, id: ElementId, b: Bounds<Pixels>) {
+        let r = cx.default_global::<CardRects>();
+        r.0.retain(|(i, _)| *i != id);
+        r.0.push((id, b));
+    }
+
+    /// Drain everything recorded since the last call.
+    pub fn take(cx: &mut App) -> Vec<(ElementId, Bounds<Pixels>)> {
+        std::mem::take(&mut cx.default_global::<CardRects>().0)
     }
 }
 

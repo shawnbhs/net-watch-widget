@@ -1,0 +1,20 @@
+[package]
+name = "nw-policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nw-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+fastrand.workspace = true
+httpdate.workspace = true
+tempfile.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

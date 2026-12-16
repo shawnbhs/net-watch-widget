@@ -1,0 +1,105 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/nw-core",
+  "crates/nw-geo",
+  "crates/nw-transport",
+  "crates/nw-secrets",
+  "crates/nw-policy",
+  "crates/nw-netprobe",
+  "crates/nw-lookup",
+  "crates/nw-hw",
+  "crates/nw-netcut",
+  "crates/nw-winshell",
+  "crates/nw-shelllogic",
+  "crates/nw-ppi",
+  "crates/nw-uilogic",
+  "crates/nw-pets-engine",
+  "crates/nw-credsources",
+  "crates/nw-ui-kit",
+  "crates/nw-updater",
+  "crates/nw-providers",
+  "crates/nw-vault",
+  "crates/nw-petgen",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+anyhow = "1.0.105"
+thiserror = "2.0.21"
+parking_lot = "0.12.5"
+base64 = "0.23.1"
+sha2 = "0.11.3"
+hex = "0.4.3"
+tempfile = "3.27.0"
+toml = "1.2.3"
+httpdate = "1.0.4"
+ipnet = "2.12.3"
+secrecy = "0.10.3"
+zeroize = "1.9.2"
+log = "0.4.35"
+crossbeam-channel = "0.5.17"
+fastrand = "2.5.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "gif"] }
+gif = "0.14.2"
+sysinfo = "0.40.5"
+winreg = "0.56.0"
+arboard = "3.7.0"
+clap = { version = "4.6.10", features = ["derive"] }
+regex = "1.13.2"
+uuid = { version = "1.29.3", features = ["v4"] }
+time = { version = "0.3.55", features = ["formatting", "parsing", "macros", "local-offset"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls", "json"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1.0.12"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+tiny-skia = "0.12.0"
+flate2 = "1.1.11"
+velopack = "1.2.161"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+windows = { version = "0.101.0", features = [
+  "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Memory",
+  "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock",
+  "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_UI_Accessibility",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi",
+  "Win32_System_Threading", "Win32_System_Registry", "Win32_System_Com", "Win32_System_Wmi",
+  "Win32_System_Variant", "Win32_System_Ole", "Win32_System_Time", "Win32_System_JobObjects",
+  "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation",
+  "Win32_System_RemoteDesktop", "Win32_System_Power", "Win32_System_IO", "Win32_System_Console",
+  "Win32_System_ProcessStatus", "Win32_Storage_FileSystem", "Win32_Devices_Display",
+  "Win32_Devices_DeviceAndDriverInstallation", "Win32_System_LibraryLoader", "Win32_System_Pipes",
+  "UI_Notifications", "Data_Xml_Dom", "Foundation",
+] }
+nw-core = { path = "crates/nw-core" }
+nw-geo = { path = "crates/nw-geo" }
+nw-transport = { path = "crates/nw-transport" }
+nw-secrets = { path = "crates/nw-secrets" }
+nw-policy = { path = "crates/nw-policy" }
+nw-netprobe = { path = "crates/nw-netprobe" }
+nw-lookup = { path = "crates/nw-lookup" }
+nw-hw = { path = "crates/nw-hw" }
+nw-netcut = { path = "crates/nw-netcut" }
+nw-winshell = { path = "crates/nw-winshell" }
+nw-shelllogic = { path = "crates/nw-shelllogic" }
+nw-ppi = { path = "crates/nw-ppi" }
+nw-uilogic = { path = "crates/nw-uilogic" }
+nw-pets-engine = { path = "crates/nw-pets-engine" }
+nw-credsources = { path = "crates/nw-credsources" }
+nw-ui-kit = { path = "crates/nw-ui-kit" }
+nw-updater = { path = "crates/nw-updater" }
+nw-providers = { path = "crates/nw-providers" }
+nw-vault = { path = "crates/nw-vault" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

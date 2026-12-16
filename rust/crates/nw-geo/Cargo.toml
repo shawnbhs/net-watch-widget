@@ -1,0 +1,15 @@
+[package]
+name = "nw-geo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nw-core.workspace = true
+ipnet.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

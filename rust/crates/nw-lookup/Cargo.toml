@@ -1,0 +1,20 @@
+[package]
+name = "nw-lookup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nw-core.workspace = true
+nw-geo.workspace = true
+ureq.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "nw-petgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+image.workspace = true
+gif.workspace = true
+tiny-skia.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+flate2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

@@ -21,6 +21,7 @@ members = [
   "crates/nw-providers",
   "crates/nw-vault",
   "crates/nw-petgen",
+  "crates/nw-login",
 ]
 
 [workspace.package]
@@ -97,6 +98,7 @@ nw-ui-kit = { path = "crates/nw-ui-kit" }
 nw-updater = { path = "crates/nw-updater" }
 nw-providers = { path = "crates/nw-providers" }
 nw-vault = { path = "crates/nw-vault" }
+nw-login = { path = "crates/nw-login" }
 
 [profile.release]
 lto = "thin"

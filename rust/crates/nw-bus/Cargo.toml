@@ -8,3 +8,5 @@ publish.workspace = true
 [dependencies]
 serde_json.workspace = true
 crossbeam-channel.workspace = true
+parking_lot.workspace = true
+nw-geo.workspace = true

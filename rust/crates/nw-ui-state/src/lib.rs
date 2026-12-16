@@ -407,6 +407,9 @@ impl UiState {
 
 pub mod fixtures;
 
+/// The screen context every screen crate receives.
+pub type Cx = nw_ui_kit::ScreenCx<Action>;
+
 #[cfg(test)]
 mod tests {
     use super::*;

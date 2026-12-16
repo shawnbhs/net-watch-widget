@@ -3281,6 +3281,8 @@ name = "nw-bus"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
+ "nw-geo",
+ "parking_lot",
  "serde_json",
 ]
 
@@ -3628,6 +3630,7 @@ version = "0.1.0"
 dependencies = [
  "nw-bus",
  "nw-shelllogic",
+ "nw-ui-kit",
  "nw-uilogic",
  "nw-updater",
  "serde_json",

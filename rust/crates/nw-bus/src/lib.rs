@@ -122,6 +122,109 @@ pub fn pair(wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) -> (EngineSide
     )
 }
 
+// ---------------------------------------------------------------- shared engine state
+
+/// A Python `threading.Event`: set / clear / wait-with-timeout.
+#[derive(Default)]
+pub struct Wake {
+    flag: parking_lot::Mutex<bool>,
+    cv: parking_lot::Condvar,
+}
+
+impl Wake {
+    pub fn set(&self) {
+        *self.flag.lock() = true;
+        self.cv.notify_all();
+    }
+    pub fn clear(&self) {
+        *self.flag.lock() = false;
+    }
+    pub fn is_set(&self) -> bool {
+        *self.flag.lock()
+    }
+    /// Wait up to `secs` (<= 0 = no wait). Returns whether it is set. Does
+    /// NOT clear, exactly like `Event.wait`.
+    pub fn wait(&self, secs: f64) -> bool {
+        let mut g = self.flag.lock();
+        if !*g && secs > 0.0 && secs.is_finite() {
+            self.cv
+                .wait_for(&mut g, std::time::Duration::from_secs_f64(secs));
+        }
+        *g
+    }
+}
+
+/// sidecar.py `_state` (:123-134): what the net loop knows, read by the AI
+/// side and the login gate (`_state.get("ip")`, `_state.get("code")`, `p1`,
+/// `loss1`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetSnap {
+    pub ip: Option<String>,
+    pub ip2: Option<String>,
+    pub checks_ip: Option<String>,
+    pub code: String,
+    pub net_up: bool,
+    pub net_busy: bool,
+    pub tz: String,
+    pub p1: String,
+    pub loss1: u32,
+}
+
+impl Default for NetSnap {
+    fn default() -> Self {
+        Self {
+            ip: None,
+            ip2: None,
+            checks_ip: None,
+            code: "?".into(),
+            net_up: true,
+            net_busy: false,
+            tz: String::new(),
+            p1: "?".into(),
+            loss1: 0,
+        }
+    }
+}
+
+/// Process-wide engine state shared by nw-engine-net and nw-engine-ai
+/// (replaces the sidecar module globals and core's geo/egress globals).
+pub struct Shared {
+    pub net: parking_lot::Mutex<NetSnap>,
+    /// core.py geo gate + egress evidence + AI latch (one per process).
+    pub geo: std::sync::Arc<nw_geo::GeoGate>,
+    /// `_refresh_now` (sidecar.py:136).
+    pub refresh_now: Wake,
+    /// `_ai_now` (sidecar.py:495).
+    pub ai_now: Wake,
+    /// `_STOP` (sidecar.py:80).
+    pub stop: Wake,
+    /// `_FG["widget"]` (sidecar.py:2517): the widget HWND to ignore.
+    pub fg_widget: std::sync::atomic::AtomicIsize,
+}
+
+impl Shared {
+    pub fn new(geo: std::sync::Arc<nw_geo::GeoGate>) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            net: parking_lot::Mutex::new(NetSnap::default()),
+            geo,
+            refresh_now: Wake::default(),
+            ai_now: Wake::default(),
+            stop: Wake::default(),
+            fg_widget: std::sync::atomic::AtomicIsize::new(0),
+        })
+    }
+    pub fn snap(&self) -> NetSnap {
+        self.net.lock().clone()
+    }
+}
+
+/// What every engine returns to the app's command router (sidecar.py
+/// `handle`, :2392-2486, is ported by the app over these).
+pub trait CmdHandler: Send + Sync {
+    /// Handle `cmd` if its verb is yours; return false to pass it on.
+    fn handle(&self, cmd: &Value) -> bool;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +267,17 @@ mod tests {
         drop(u);
         assert!(e.ui_gone());
         e.emit("net", json!({})); // closed UI: no panic
+    }
+
+    #[test]
+    fn wake_is_an_event() {
+        let w = Wake::default();
+        assert!(!w.wait(0.01));
+        w.set();
+        assert!(w.wait(5.0));
+        assert!(w.is_set(), "wait does not clear");
+        w.clear();
+        assert!(!w.is_set());
+        assert_eq!(NetSnap::default().code, "?");
     }
 }

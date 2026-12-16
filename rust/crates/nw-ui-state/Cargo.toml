@@ -11,3 +11,4 @@ nw-bus.workspace = true
 nw-uilogic.workspace = true
 nw-shelllogic.workspace = true
 nw-updater.workspace = true
+nw-ui-kit.workspace = true

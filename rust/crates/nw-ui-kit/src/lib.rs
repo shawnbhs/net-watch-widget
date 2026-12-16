@@ -15,6 +15,7 @@ pub mod live;
 pub mod meters;
 pub mod motion;
 pub mod preview;
+pub mod screen;
 pub mod scroll;
 #[cfg(windows)]
 pub mod shot;
@@ -23,6 +24,7 @@ pub mod widgets;
 
 pub use glyphs::{FooterGlyph, MarkKind, Provider, SectionGlyph};
 pub use meters::{Bar, Meter, Ring, meter_text, ring_title};
+pub use screen::{Dispatch, ScreenCx};
 pub use scroll::FadeScroll;
 pub use theme::{Hue, Surface, Theme, set_zoom, sx, zoom};
 pub use widgets::{

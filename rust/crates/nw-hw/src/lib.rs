@@ -1,1 +1,592 @@
-//! nw-hw: skeleton. Owner fills this crate (see TASKS.md).
+//! nw-hw: hardware metrics (CPU / RAM / GPU) and the Windows timezone id.
+//!
+//! Ports `core.hw` (core.py:2376-2385), `core.get_tz` (core.py:2432-2437),
+//! sidecar `hw_loop` (sidecar.py:288-305) and `tz_once` (sidecar.py:310-316).
+//! The TZ→country table and the suspect set (core.py:179-194) are owned by
+//! `nw-geo`; this crate takes them as closures so it never depends on it.
+
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::time::Duration;
+
+/// sidecar.py:299 — each history series keeps at most 40 samples.
+pub const HIST_LEN: usize = 40;
+/// sidecar.py:304 — `_STOP.wait(2)` between samples.
+pub const HW_INTERVAL: Duration = Duration::from_secs(2);
+/// core.py:2382 — nvidia-smi `timeout=3`.
+pub const GPU_TIMEOUT: Duration = Duration::from_secs(3);
+/// core.py:2379 — fallback text when the GPU cannot be read.
+pub const GPU_NA: &str = "N/A";
+/// core.py:2381 — exact nvidia-smi argv.
+pub const NVIDIA_SMI_ARGS: [&str; 2] = [
+    "--query-gpu=utilization.gpu",
+    "--format=csv,noheader,nounits",
+];
+
+/// psutil rounds both percents to one decimal (psutil `_common.usage_percent`).
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+// ---------------------------------------------------------------- CPU / RAM
+
+/// Source of CPU and RAM percents (real: sysinfo; tests: fake).
+pub trait CpuRam {
+    /// psutil `cpu_percent(interval=None)`: system-wide busy % since the
+    /// previous call; the FIRST call returns 0.0.
+    fn cpu_percent(&mut self) -> f64;
+    /// psutil `virtual_memory().percent`: (total - available) / total.
+    fn ram_percent(&mut self) -> f64;
+}
+
+/// psutil first-sample rule (core.py:2377): the first call only primes the
+/// counters and returns 0.0; later calls return the rounded delta usage.
+pub fn cpu_sample(primed: &mut bool, raw: f64) -> f64 {
+    if !*primed {
+        *primed = true;
+        return 0.0;
+    }
+    if raw.is_finite() {
+        round1(raw.clamp(0.0, 100.0))
+    } else {
+        0.0
+    }
+}
+
+/// RAM percent from byte counts; 0.0 when total is 0 (psutil returns 0.0).
+pub fn ram_percent_of(total: u64, available: u64) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    let used = total.saturating_sub(available) as f64;
+    round1(used / total as f64 * 100.0)
+}
+
+/// Real CPU/RAM via sysinfo. `System::new()` is fallible in sysinfo 0.40;
+/// on failure every read returns 0.0 (Python's hw_loop would emit an error
+/// and keep looping; a steady 0 keeps the UI alive instead).
+pub struct SysCpuRam {
+    sys: Option<sysinfo::System>,
+    primed: bool,
+}
+
+impl Default for SysCpuRam {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SysCpuRam {
+    pub fn new() -> Self {
+        Self {
+            sys: sysinfo::System::new().ok(),
+            primed: false,
+        }
+    }
+}
+
+impl CpuRam for SysCpuRam {
+    fn cpu_percent(&mut self) -> f64 {
+        let Some(sys) = self.sys.as_mut() else {
+            return 0.0;
+        };
+        sys.refresh_cpu_usage();
+        let raw = f64::from(sys.global_cpu_usage());
+        cpu_sample(&mut self.primed, raw)
+    }
+    fn ram_percent(&mut self) -> f64 {
+        let Some(sys) = self.sys.as_mut() else {
+            return 0.0;
+        };
+        sys.refresh_memory();
+        ram_percent_of(sys.total_memory(), sys.available_memory())
+    }
+}
+
+// ---------------------------------------------------------------- GPU
+
+/// Result of running the GPU query command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuOutput {
+    pub success: bool,
+    pub stdout: String,
+}
+
+/// GPU query seam: real impl spawns nvidia-smi; tests fake it.
+/// `None` = could not run (missing exe, timeout, spawn error).
+pub trait GpuQuery {
+    fn query(&self) -> Option<GpuOutput>;
+}
+
+/// core.py:2383: rc 0 → `<first line stripped>%`, otherwise `"N/A"`.
+/// Deviation (listed in report): an empty first line gives `"N/A"`, not `"%"`.
+pub fn gpu_raw(out: Option<&GpuOutput>) -> String {
+    match out {
+        Some(o) if o.success => {
+            let first = o.stdout.trim().lines().next().unwrap_or("").trim();
+            if first.is_empty() {
+                GPU_NA.to_string()
+            } else {
+                format!("{first}%")
+            }
+        }
+        _ => GPU_NA.to_string(),
+    }
+}
+
+/// sidecar.py:293-296: `float(gpu.replace("%","").strip())`, else `None`.
+/// Deviation: non-finite values (`nan`, `inf`) are `None`.
+pub fn gpu_value(raw: &str) -> Option<f64> {
+    raw.replace('%', "")
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+/// Real nvidia-smi runner: `CREATE_NO_WINDOW`, hard 3 s timeout (killed on
+/// timeout), stdin/stderr null.
+pub struct NvidiaSmi {
+    pub exe: String,
+    pub timeout: Duration,
+}
+
+impl Default for NvidiaSmi {
+    fn default() -> Self {
+        Self {
+            exe: "nvidia-smi".into(),
+            timeout: GPU_TIMEOUT,
+        }
+    }
+}
+
+impl GpuQuery for NvidiaSmi {
+    fn query(&self) -> Option<GpuOutput> {
+        run_with_timeout(&self.exe, &NVIDIA_SMI_ARGS, self.timeout)
+    }
+}
+
+/// Spawn `exe args`, wait at most `timeout`, kill on timeout (→ `None`).
+pub fn run_with_timeout(exe: &str, args: &[&str], timeout: Duration) -> Option<GpuOutput> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    // Reader thread so a chatty child never blocks on a full pipe.
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let buf = reader.join().unwrap_or_default();
+    let st = status?;
+    Some(GpuOutput {
+        success: st.success(),
+        stdout: String::from_utf8_lossy(&buf).into_owned(),
+    })
+}
+
+// ---------------------------------------------------------------- history + message
+
+/// sidecar.py:289 local `hist` — three ring buffers capped at [`HIST_LEN`].
+#[derive(Debug, Clone, Default)]
+pub struct HwHistory {
+    cpu: VecDeque<f64>,
+    ram: VecDeque<f64>,
+    gpu: VecDeque<f64>,
+}
+
+fn push_capped(q: &mut VecDeque<f64>, v: f64) {
+    q.push_back(v);
+    while q.len() > HIST_LEN {
+        q.pop_front();
+    }
+}
+
+impl HwHistory {
+    /// sidecar.py:297-300 — GPU `None` is recorded as 0.
+    pub fn push(&mut self, cpu: f64, ram: f64, gpu: Option<f64>) {
+        push_capped(&mut self.cpu, cpu);
+        push_capped(&mut self.ram, ram);
+        push_capped(&mut self.gpu, gpu.unwrap_or(0.0));
+    }
+    pub fn snapshot(&self) -> HwHist {
+        HwHist {
+            cpu: self.cpu.iter().copied().collect(),
+            ram: self.ram.iter().copied().collect(),
+            gpu: self.gpu.iter().copied().collect(),
+        }
+    }
+}
+
+/// `hist` field of the `hw` message (F2 §4).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HwHist {
+    pub cpu: Vec<f64>,
+    pub ram: Vec<f64>,
+    pub gpu: Vec<f64>,
+}
+
+/// `hw` message (sidecar.py:301-302).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HwMsg {
+    pub cpu: f64,
+    pub ram: f64,
+    pub gpu: Option<f64>,
+    pub gpu_raw: String,
+    pub hist: HwHist,
+}
+
+/// One sampler = core.hw + the hw_loop history state.
+pub struct HwSampler<C: CpuRam, G: GpuQuery> {
+    pub cpu_ram: C,
+    pub gpu: G,
+    hist: HwHistory,
+}
+
+impl<C: CpuRam, G: GpuQuery> HwSampler<C, G> {
+    pub fn new(cpu_ram: C, gpu: G) -> Self {
+        Self {
+            cpu_ram,
+            gpu,
+            hist: HwHistory::default(),
+        }
+    }
+    /// One hw_loop pass (sidecar.py:291-302). Order matches core.hw:
+    /// cpu, ram, then GPU query.
+    pub fn tick(&mut self) -> HwMsg {
+        let cpu = self.cpu_ram.cpu_percent();
+        let ram = self.cpu_ram.ram_percent();
+        let raw = gpu_raw(self.gpu.query().as_ref());
+        let gpu = gpu_value(&raw);
+        self.hist.push(cpu, ram, gpu);
+        HwMsg {
+            cpu,
+            ram,
+            gpu,
+            gpu_raw: raw,
+            hist: self.hist.snapshot(),
+        }
+    }
+}
+
+/// sidecar.py:288-305 loop: sample, emit, then `wait(HW_INTERVAL)`; `wait`
+/// returns `true` when the app is stopping (Python `_STOP.wait(2)`).
+pub fn hw_loop<C: CpuRam, G: GpuQuery>(
+    sampler: &mut HwSampler<C, G>,
+    mut emit: impl FnMut(HwMsg),
+    mut wait: impl FnMut(Duration) -> bool,
+) {
+    loop {
+        emit(sampler.tick());
+        if wait(HW_INTERVAL) {
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- timezone
+
+/// `tz` message (sidecar.py:314-315).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TzMsg {
+    pub tz: String,
+    pub suspect: bool,
+    pub tz_code: String,
+}
+
+/// sidecar.py:314-315: `suspect = tz in SUSPECT`, `tz_code = TZ_CC.get(tz, "")`.
+/// Tables come from nw-geo via the two lookups.
+pub fn tz_msg(
+    tz: &str,
+    tz_cc: impl Fn(&str) -> Option<String>,
+    is_suspect: impl Fn(&str) -> bool,
+) -> TzMsg {
+    TzMsg {
+        tz: tz.to_string(),
+        suspect: is_suspect(tz),
+        tz_code: tz_cc(tz).unwrap_or_default(),
+    }
+}
+
+/// UTF-16 fixed buffer → String (stops at the first NUL), trimmed like
+/// `r.stdout.strip()` (core.py:2436).
+pub fn wide_to_string(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end]).trim().to_string()
+}
+
+/// core.py:2432-2437 `get_tz`: Windows time zone id (same ids as
+/// `(Get-TimeZone).Id`), read via `GetDynamicTimeZoneInformation` →
+/// `TimeZoneKeyName`. Failure → `""`.
+#[cfg(windows)]
+pub fn windows_tz_id() -> String {
+    use windows::Win32::System::Time::{
+        DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation,
+    };
+    const TIME_ZONE_ID_INVALID: u32 = 0xFFFF_FFFF;
+    let mut info = DYNAMIC_TIME_ZONE_INFORMATION::default();
+    // SAFETY: `info` is a valid, writable, properly aligned struct owned by
+    // this frame; the API only writes into it.
+    let rc = unsafe { GetDynamicTimeZoneInformation(&mut info) };
+    if rc == TIME_ZONE_ID_INVALID {
+        return String::new();
+    }
+    wide_to_string(&info.TimeZoneKeyName)
+}
+
+/// Non-Windows stub: `get_tz` returned `""` when powershell was missing.
+#[cfg(not(windows))]
+pub fn windows_tz_id() -> String {
+    String::new()
+}
+
+/// sidecar.py:310-316 `tz_once`: read the id once and build the message.
+pub fn tz_once(
+    read_tz: impl FnOnce() -> String,
+    tz_cc: impl Fn(&str) -> Option<String>,
+    is_suspect: impl Fn(&str) -> bool,
+) -> TzMsg {
+    tz_msg(&read_tz(), tz_cc, is_suspect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct FakeCpuRam {
+        primed: bool,
+        cpu: Vec<f64>,
+        ram: f64,
+        i: usize,
+    }
+    impl CpuRam for FakeCpuRam {
+        fn cpu_percent(&mut self) -> f64 {
+            let raw = self.cpu.get(self.i).copied().unwrap_or(0.0);
+            self.i += 1;
+            cpu_sample(&mut self.primed, raw)
+        }
+        fn ram_percent(&mut self) -> f64 {
+            self.ram
+        }
+    }
+    struct FakeGpu(Option<GpuOutput>);
+    impl GpuQuery for FakeGpu {
+        fn query(&self) -> Option<GpuOutput> {
+            self.0.clone()
+        }
+    }
+    fn ok(s: &str) -> Option<GpuOutput> {
+        Some(GpuOutput {
+            success: true,
+            stdout: s.into(),
+        })
+    }
+
+    #[test]
+    fn cpu_first_sample_is_zero_then_delta_rounded() {
+        let mut p = false;
+        assert_eq!(cpu_sample(&mut p, 55.0), 0.0);
+        assert_eq!(cpu_sample(&mut p, 12.345), 12.3);
+        assert_eq!(cpu_sample(&mut p, 150.0), 100.0);
+        assert_eq!(cpu_sample(&mut p, f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn ram_percent_matches_psutil() {
+        assert_eq!(ram_percent_of(16, 4), 75.0);
+        assert_eq!(ram_percent_of(3, 2), 33.3);
+        assert_eq!(ram_percent_of(0, 0), 0.0);
+        assert_eq!(ram_percent_of(4, 8), 0.0);
+    }
+
+    #[test]
+    fn gpu_parse_first_line_only() {
+        assert_eq!(gpu_raw(ok("37\n").as_ref()), "37%");
+        assert_eq!(gpu_raw(ok(" 12 \r\n 80\r\n").as_ref()), "12%");
+        assert_eq!(
+            gpu_raw(Some(&GpuOutput {
+                success: false,
+                stdout: "5".into()
+            })),
+            "N/A"
+        );
+        assert_eq!(gpu_raw(None), "N/A");
+        assert_eq!(gpu_raw(ok("").as_ref()), "N/A");
+        assert_eq!(gpu_raw(ok("[N/A]").as_ref()), "[N/A]%");
+        assert_eq!(gpu_value("37%"), Some(37.0));
+        assert_eq!(gpu_value("N/A"), None);
+        assert_eq!(gpu_value("[N/A]%"), None);
+        assert_eq!(gpu_value("nan%"), None);
+    }
+
+    #[test]
+    fn history_ring_caps_at_40_and_gpu_none_is_zero() {
+        let mut h = HwHistory::default();
+        for i in 0..45 {
+            h.push(i as f64, 1.0, if i % 2 == 0 { None } else { Some(9.0) });
+        }
+        let s = h.snapshot();
+        assert_eq!((s.cpu.len(), s.ram.len(), s.gpu.len()), (40, 40, 40));
+        assert_eq!(s.cpu[0], 5.0);
+        assert_eq!(s.cpu[39], 44.0);
+        assert_eq!(s.gpu[39], 0.0);
+        assert_eq!(s.gpu[38], 9.0);
+    }
+
+    #[test]
+    fn sampler_message_shape() {
+        let cr = FakeCpuRam {
+            primed: false,
+            cpu: vec![50.0, 20.04],
+            ram: 61.2,
+            i: 0,
+        };
+        let mut s = HwSampler::new(cr, FakeGpu(ok("37\n")));
+        let m1 = s.tick();
+        assert_eq!(
+            (m1.cpu, m1.ram, m1.gpu, m1.gpu_raw.as_str()),
+            (0.0, 61.2, Some(37.0), "37%")
+        );
+        let m2 = s.tick();
+        assert_eq!(m2.cpu, 20.0);
+        assert_eq!(m2.hist.cpu, vec![0.0, 20.0]);
+        let v = serde_json::to_value(&m2).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"cpu":20.0,"ram":61.2,"gpu":37.0,"gpu_raw":"37%",
+                "hist":{"cpu":[0.0,20.0],"ram":[61.2,61.2],"gpu":[37.0,37.0]}})
+        );
+        s.gpu = FakeGpu(None);
+        let m3 = s.tick();
+        assert_eq!(m3.gpu, None);
+        assert_eq!(
+            serde_json::to_value(&m3).unwrap()["gpu"],
+            serde_json::Value::Null
+        );
+        assert_eq!(m3.gpu_raw, "N/A");
+        assert_eq!(m3.hist.gpu[2], 0.0);
+    }
+
+    #[test]
+    fn hw_loop_emits_then_waits_2s_until_stop() {
+        let cr = FakeCpuRam {
+            primed: false,
+            cpu: vec![],
+            ram: 1.0,
+            i: 0,
+        };
+        let mut s = HwSampler::new(cr, FakeGpu(None));
+        let n = Cell::new(0);
+        let mut waits = vec![];
+        hw_loop(
+            &mut s,
+            |_| n.set(n.get() + 1),
+            |d| {
+                waits.push(d);
+                waits.len() == 3
+            },
+        );
+        assert_eq!(n.get(), 3);
+        assert!(waits.iter().all(|d| *d == Duration::from_secs(2)));
+    }
+
+    fn fake_cc(tz: &str) -> Option<String> {
+        match tz {
+            "Iran Standard Time" => Some("IR".into()),
+            "GMT Standard Time" => Some("GB".into()),
+            _ => None,
+        }
+    }
+    fn fake_suspect(tz: &str) -> bool {
+        tz == "Iran Standard Time"
+    }
+
+    #[test]
+    fn tz_mapping_via_fake_tables() {
+        assert_eq!(
+            tz_once(|| "Iran Standard Time".into(), fake_cc, fake_suspect),
+            TzMsg {
+                tz: "Iran Standard Time".into(),
+                suspect: true,
+                tz_code: "IR".into()
+            }
+        );
+        let m = tz_msg("GMT Standard Time", fake_cc, fake_suspect);
+        assert!(!m.suspect);
+        assert_eq!(m.tz_code, "GB");
+        let m = tz_msg("", fake_cc, fake_suspect);
+        assert_eq!((m.suspect, m.tz_code.as_str()), (false, ""));
+        assert_eq!(
+            serde_json::to_value(tz_msg("X", fake_cc, fake_suspect)).unwrap(),
+            serde_json::json!({"tz":"X","suspect":false,"tz_code":""})
+        );
+    }
+
+    #[test]
+    fn wide_buffer_decoding() {
+        let mut b = [0u16; 128];
+        for (i, c) in " Iran Standard Time".encode_utf16().enumerate() {
+            b[i] = c;
+        }
+        assert_eq!(wide_to_string(&b), "Iran Standard Time");
+        assert_eq!(wide_to_string(&[0u16; 4]), "");
+        assert_eq!(wide_to_string(&[65, 66]), "AB");
+    }
+
+    #[test]
+    fn missing_gpu_exe_is_none() {
+        // No real nvidia-smi: a nonexistent exe fails to spawn → None → "N/A".
+        let g = NvidiaSmi {
+            exe: "nw-hw-definitely-missing-exe-xyz".into(),
+            timeout: GPU_TIMEOUT,
+        };
+        assert_eq!(gpu_raw(g.query().as_ref()), "N/A");
+    }
+
+    /// Local-only smoke: reads the real CPU/RAM/TZ (no network, no subprocess).
+    #[test]
+    fn smoke_real_cpu_ram_tz() {
+        let mut r = SysCpuRam::new();
+        assert_eq!(r.cpu_percent(), 0.0);
+        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+        let c = r.cpu_percent();
+        assert!((0.0..=100.0).contains(&c));
+        let ram = r.ram_percent();
+        assert!(ram > 0.0 && ram <= 100.0, "ram {ram}");
+        let tz = windows_tz_id();
+        if cfg!(windows) {
+            assert!(!tz.is_empty());
+        }
+        println!("smoke cpu={c} ram={ram} tz={tz:?}");
+    }
+}

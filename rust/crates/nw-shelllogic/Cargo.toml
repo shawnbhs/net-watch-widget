@@ -10,9 +10,6 @@ nw-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
-tempfile.workspace = true
-regex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-serde_json.workspace = true

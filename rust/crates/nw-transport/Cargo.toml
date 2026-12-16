@@ -10,9 +10,3 @@ nw-core.workspace = true
 rustls.workspace = true
 webpki-roots.workspace = true
 serde_json.workspace = true
-parking_lot.workspace = true
-log.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
-serde_json.workspace = true

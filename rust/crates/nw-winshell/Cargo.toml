@@ -12,6 +12,7 @@ winreg.workspace = true
 arboard.workspace = true
 serde.workspace = true
 log.workspace = true
+time.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

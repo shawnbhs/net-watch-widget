@@ -35,8 +35,13 @@ pub fn parse_env(text: &str) -> HashMap<String, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let line = line.strip_prefix("export ").map(str::trim_start).unwrap_or(line);
-        let Some((k, v)) = line.split_once('=') else { continue };
+        let line = line
+            .strip_prefix("export ")
+            .map(str::trim_start)
+            .unwrap_or(line);
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let k = k.trim();
         if k.is_empty() {
             continue;
@@ -44,7 +49,9 @@ pub fn parse_env(text: &str) -> HashMap<String, String> {
         let mut v = v.trim();
         if v.len() >= 2 {
             let b = v.as_bytes();
-            if (b[0] == b'"' && b[v.len() - 1] == b'"') || (b[0] == b'\'' && b[v.len() - 1] == b'\'') {
+            if (b[0] == b'"' && b[v.len() - 1] == b'"')
+                || (b[0] == b'\'' && b[v.len() - 1] == b'\'')
+            {
                 v = &v[1..v.len() - 1];
             }
         }
@@ -71,11 +78,17 @@ impl Config {
     }
     pub fn from_file(path: &Path) -> Self {
         let text = fs::read_to_string(path).unwrap_or_default();
-        Self { file: parse_env(&text), env: None }
+        Self {
+            file: parse_env(&text),
+            env: None,
+        }
     }
     /// Test constructor: no file, explicit fake process env.
     pub fn from_maps(file: HashMap<String, String>, env: HashMap<String, String>) -> Self {
-        Self { file, env: Some(env) }
+        Self {
+            file,
+            env: Some(env),
+        }
     }
     fn env_var(&self, key: &str) -> Option<String> {
         match &self.env {
@@ -106,7 +119,12 @@ impl Config {
     /// core.py:77-92: default when the value does not parse (or is not finite).
     pub fn float(&self, key: &str, default: f64) -> f64 {
         match self.get(key) {
-            Some(v) => v.trim().parse::<f64>().ok().filter(|f| f.is_finite()).unwrap_or(default),
+            Some(v) => v
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|f| f.is_finite())
+                .unwrap_or(default),
             None => default,
         }
     }
@@ -184,10 +202,10 @@ pub fn exe_dir() -> PathBuf {
 
 /// `%APPDATA%\<name>` on Windows, `~/.config/<name>` elsewhere.
 pub fn roaming_dir(cfg: &Config, name: &str) -> PathBuf {
-    if cfg!(windows) {
-        if let Some(a) = cfg.env_only("APPDATA") {
-            return PathBuf::from(a).join(name);
-        }
+    if cfg!(windows)
+        && let Some(a) = cfg.env_only("APPDATA")
+    {
+        return PathBuf::from(a).join(name);
     }
     cfg.home().join(".config").join(name)
 }
@@ -203,16 +221,20 @@ pub fn app_data_dir(cfg: &Config) -> PathBuf {
 /// On failure the temp file is removed and the error returned. Never keeps a
 /// backup copy (aisecrets.py:444-449). Parent dir is created if missing.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     let res = (|| {
-        let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
         f.write_all(bytes)?;
         f.flush()?;
         f.sync_all()?;
@@ -260,7 +282,11 @@ pub fn clock12(h24: u32, m: u32, s: u32, with_secs: bool) -> String {
         0 => 12,
         h => h,
     };
-    if with_secs { format!("{h}:{m:02}:{s:02} {ap}") } else { format!("{h}:{m:02} {ap}") }
+    if with_secs {
+        format!("{h}:{m:02}:{s:02} {ap}")
+    } else {
+        format!("{h}:{m:02} {ap}")
+    }
 }
 
 #[cfg(test)]
@@ -291,9 +317,15 @@ mod tests {
         assert_eq!(c.str("K", "d"), "file");
         assert_eq!(c.str("EMPTY", "d"), "fromenv");
         assert_eq!(c.str("NOPE", "d"), "d");
-        assert_eq!(c.expand("~\\a\\%X%\\%NOPE%\\50%"), "C:\\U\\a\\xx\\%NOPE%\\50%");
+        assert_eq!(
+            c.expand("~\\a\\%X%\\%NOPE%\\50%"),
+            "C:\\U\\a\\xx\\%NOPE%\\50%"
+        );
         assert_eq!(c.float("K", 1.5), 1.5);
-        assert_eq!(c.paths("NOPE", "a; ;%X%"), vec![PathBuf::from("a"), PathBuf::from("xx")]);
+        assert_eq!(
+            c.paths("NOPE", "a; ;%X%"),
+            vec![PathBuf::from("a"), PathBuf::from("xx")]
+        );
     }
 
     #[test]

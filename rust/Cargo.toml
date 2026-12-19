@@ -100,6 +100,7 @@ keyring = "3.6.3"
 netdev = "0.48.1"
 notify-rust = "4.19.0"
 roxmltree = "0.21.3"
+ring = "0.17.14"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 windows = { version = "0.101.0", features = [
   "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Memory",

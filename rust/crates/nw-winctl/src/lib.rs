@@ -830,7 +830,13 @@ mod sys {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod sys;
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod sys;
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod sys {
     //! Non-Windows stub: every call fails soft.
     use super::Hwnd;

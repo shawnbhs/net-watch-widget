@@ -426,6 +426,7 @@ impl NetSwitch {
 
 /// Non-Windows stand-in: nothing runs, nothing elevates.
 #[cfg(not(windows))]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct WinPowershell;
 #[cfg(not(windows))]
 impl Powershell for WinPowershell {

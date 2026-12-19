@@ -7,10 +7,12 @@ publish.workspace = true
 
 [dependencies]
 nw-core.workspace = true
-windows.workspace = true
 crossbeam-channel.workspace = true
 parking_lot.workspace = true
 log.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

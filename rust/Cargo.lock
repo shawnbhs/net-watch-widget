@@ -3417,6 +3417,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nw-migrate"
+version = "0.1.0"
+
+[[package]]
 name = "nw-netcut"
 version = "0.1.0"
 dependencies = [
@@ -3453,6 +3457,10 @@ dependencies = [
  "serde_json",
  "tempfile",
 ]
+
+[[package]]
+name = "nw-petmaker"
+version = "0.1.0"
 
 [[package]]
 name = "nw-pets-engine"
@@ -3620,6 +3628,14 @@ dependencies = [
  "tempfile",
  "time",
 ]
+
+[[package]]
+name = "nw-shimeji"
+version = "0.1.0"
+
+[[package]]
+name = "nw-shimeji-expr"
+version = "0.1.0"
 
 [[package]]
 name = "nw-transport"

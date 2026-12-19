@@ -7,8 +7,10 @@ publish.workspace = true
 
 [dependencies]
 sysinfo.workspace = true
-windows.workspace = true
 serde.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

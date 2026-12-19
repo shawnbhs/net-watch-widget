@@ -7,12 +7,14 @@ publish.workspace = true
 
 [dependencies]
 nw-core.workspace = true
-windows.workspace = true
-winreg.workspace = true
 arboard.workspace = true
 serde.workspace = true
 log.workspace = true
 time.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+winreg.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

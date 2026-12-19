@@ -457,6 +457,22 @@ fn picker(
             .into_any_element(),
         species_grid(rt, cx, t, ui.chosen.as_deref(), &rt.manifest),
     ];
+    if rt.manifest.len() > 16 {
+        out.push(
+            div()
+                .px(sx(space::CARD_X))
+                .child(text(
+                    t,
+                    9.,
+                    t.faint,
+                    format!(
+                        "\u{2195} scroll the grid for all {} species",
+                        rt.manifest.len()
+                    ),
+                ))
+                .into_any_element(),
+        );
+    }
     let chosen = rt
         .manifest
         .iter()
@@ -855,6 +871,13 @@ fn body(
                 .into_any_element(),
         );
     } else {
+        out.push(
+            div()
+                .mt(sx(8.))
+                .px(sx(space::CARD_X))
+                .child(text(t, 9., t.faint, "PLACED PETS"))
+                .into_any_element(),
+        );
         out.push(roster(rt, cx, window, app, t));
     }
     let known: HashSet<String> = rt.manifest.iter().map(|m| m.id.clone()).collect();

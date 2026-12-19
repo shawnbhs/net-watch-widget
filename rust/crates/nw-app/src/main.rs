@@ -15,6 +15,43 @@ fn main() {
     match cli::route(args) {
         Err(e) => e.exit(),
         Ok(Route::Acct(a)) => std::process::exit(nw_acct::run(a)),
+        Ok(Route::Migrate(a)) => std::process::exit(nw_migrate::run_cli(&a)),
+        Ok(Route::Pets(a)) => {
+            let cfg = nw_core::Config::load_default();
+            match nw_petmaker::run_cli(&cfg, &a) {
+                Ok(out) => {
+                    println!("{out}");
+                    std::process::exit(0)
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1)
+                }
+            }
+        }
+        Ok(Route::ShimejiCheck(a)) => {
+            let Some(dir) = a.first() else {
+                eprintln!("usage: net-watch shimeji-check PACKDIR");
+                std::process::exit(2)
+            };
+            match nw_shimeji::Pack::load(std::path::Path::new(dir)) {
+                Ok(p) => {
+                    for c in &p.characters {
+                        println!(
+                            "{}: {} actions, {} behaviors",
+                            c.name,
+                            c.actions.len(),
+                            c.behaviors.len()
+                        );
+                    }
+                    std::process::exit(0)
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1)
+                }
+            }
+        }
         Ok(Route::Widget(run)) => {
             let mut waiter = None;
             let mut _guard = None;

@@ -19,6 +19,8 @@ const SCENARIOS: &[&str] = &[
     "scale_60_solo",
     "update_available",
     "update_downloading",
+    "update_error",
+    "update_portable",
 ];
 
 fn now_ms() -> f64 {
@@ -49,10 +51,37 @@ fn main() {
         std::process::exit(2);
     }
     let start = now_ms();
-    let Some(st0) = fixtures::by_name(&name, start) else {
+    let Some(st0) = fixtures::by_name(
+        if name.starts_with("update_e") || name == "update_portable" {
+            "update_available"
+        } else {
+            &name
+        },
+        start,
+    ) else {
         eprintln!("fixture {name} missing");
         std::process::exit(2);
     };
+    let mut st0 = st0;
+    match name.as_str() {
+        "update_error" | "update_portable" => {
+            let (state, note) = if name == "update_error" {
+                (
+                    nw_updater::UpdaterState::Error {
+                        msg: "bad checksum".into(),
+                    },
+                    None,
+                )
+            } else {
+                (
+                    nw_updater::UpdaterState::Idle,
+                    Some(nw_updater::NOT_INSTALLED_NOTE.to_string()),
+                )
+            };
+            st0.update = Some(nw_updater::View { state, note });
+        }
+        _ => {}
+    }
     set_zoom(st0.scale as f32);
     let (w, h) = (
         372.0 * st0.scale as f32 + 40.0,

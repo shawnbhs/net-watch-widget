@@ -1,7 +1,7 @@
 //! nw-petmaker: custom pet builder + pack installer (W5-PETMAKER).
 //!
 //! * [`build_species`]: frames / GIF / sprite sheet -> species dir in the exact
-//!   layout `nw_screen_pets::manifest` parses (`<variant>_<action>_8fps.gif`).
+//!   layout `nw_pets_engine::manifest` parses (`<variant>_<action>_8fps.gif`).
 //! * [`install_pack`]: zip/folder (Net Watch species or Shimeji-ee pack) ->
 //!   validated, capped, zip-slip-safe copy. Nothing is ever executed.
 //! * [`list_installed`], [`remove_installed`] (moves to `.trash`), [`run_cli`].

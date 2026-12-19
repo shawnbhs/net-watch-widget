@@ -9,6 +9,7 @@
 //! seeded [`fastrand::Rng`] owned by the world, so runs are reproducible.
 
 pub mod engine;
+pub mod manifest;
 pub mod pointer;
 pub mod store;
 

@@ -406,17 +406,52 @@ impl nw_geo::TraceFetch for TraceHttp {
 
 type RealHw = nw_hw::HwSampler<nw_hw::SysCpuRam, nw_hw::NvidiaSmi>;
 
+/// Kill-switch backend behind the [`NetSwitch`] seam.
+struct Backend(Box<dyn nw_netcut::NetBackend + Send + Sync>);
+
+impl nw_netcut::NetBackend for Backend {
+    fn cut(&self) -> Outcome {
+        self.0.cut()
+    }
+    fn restore(&self) -> Outcome {
+        self.0.restore()
+    }
+    fn is_down(&self) -> bool {
+        self.0.is_down()
+    }
+}
+
+#[cfg(windows)]
+fn os_backend(cfg: &nw_core::Config) -> Backend {
+    Backend(Box::new(nw_netcut::NetCut::from_config(
+        cfg,
+        nw_netcut::WinPowershell::default(),
+    )))
+}
+
+#[cfg(not(windows))]
+fn os_backend(cfg: &nw_core::Config) -> Backend {
+    Backend(Box::new(nw_netcut::UnixNetCut::from_config(
+        cfg,
+        nw_netcut::SysRunner,
+    )))
+}
+
 struct RealFx {
     http: nw_lookup::UreqHttp,
     hw: parking_lot::Mutex<RealHw>,
     fg: parking_lot::Mutex<nw_winshell::FgProbe<nw_winshell::Win32Fg>>,
     sw: NetSwitch,
-    nc: nw_netcut::NetCut<nw_netcut::WinPowershell>,
+    nc: Backend,
     log_path: std::path::PathBuf,
 }
 
 impl RealFx {
     fn new(cfg: &nw_core::Config) -> Self {
+        Self::with_backend(cfg, os_backend(cfg))
+    }
+
+    fn with_backend(cfg: &nw_core::Config, nc: Backend) -> Self {
         Self {
             http: nw_lookup::UreqHttp::new(),
             hw: parking_lot::Mutex::new(nw_hw::HwSampler::new(
@@ -428,7 +463,7 @@ impl RealFx {
                 std::process::id(),
             )),
             sw: NetSwitch::default(),
-            nc: nw_netcut::NetCut::from_config(cfg, nw_netcut::WinPowershell::default()),
+            nc,
             log_path: nw_winshell::ip_log_path(cfg),
         }
     }

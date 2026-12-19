@@ -44,6 +44,61 @@ pub fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// One pets request, blocking (install/build of a big zip) - background only.
+fn run_pets_request(cfg: &nw_core::Config, r: nw_screen_pets::PetsRequest) -> Result<(), String> {
+    use nw_petmaker as pm;
+    use nw_screen_pets::{PackKind, PetsRequest};
+    match r {
+        PetsRequest::InstallPack(paths) => {
+            for p in paths {
+                pm::install_pack(cfg, &p, None, true)
+                    .map_err(|e| format!("{}: {e}", p.display()))?;
+            }
+        }
+        PetsRequest::RemovePack { name, kind } => {
+            let k = if kind == PackKind::Shimeji {
+                pm::Kind::Shimeji
+            } else {
+                pm::Kind::Pet
+            };
+            pm::remove_installed(cfg, k, &name).map_err(|e| format!("remove {name}: {e}"))?;
+        }
+        PetsRequest::CreatePet(d) => {
+            let read = |p: &std::path::PathBuf| {
+                std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
+            };
+            let is_gif = |p: &std::path::PathBuf| {
+                p.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif"))
+            };
+            let frames = match d.frames.as_slice() {
+                [g] if is_gif(g) => pm::frames_from_gif(&read(g)?),
+                f => pm::frames_from_pngs(&f.iter().map(read).collect::<Result<Vec<_>, _>>()?),
+            }
+            .map_err(|e| format!("frames: {e}"))?;
+            let spec = pm::BuildSpec {
+                display_name: d.name.clone(),
+                name: d.name,
+                author: String::new(),
+                variant: "default".into(),
+                fps: d.fps,
+                size: d.size,
+                actions: d
+                    .mapping
+                    .into_iter()
+                    .map(|m| pm::ActionMap {
+                        action: m.action,
+                        start: m.start,
+                        end: m.end,
+                    })
+                    .collect(),
+            };
+            pm::build_species(&pm::pets_dir(cfg), &frames, &spec)
+                .map_err(|e| format!("build: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 pub struct AppView {
     st: UiState,
     host: Option<Host>,
@@ -145,9 +200,19 @@ impl AppView {
         let assets = plan::pets_assets(std::env::var("NW_PETS_ASSETS").ok(), &exe_dir, |p| {
             p.exists()
         });
+        let mut pets = PetsRuntime::load(&data_dir, &assets);
+        let mut overlay = Overlay::new();
+        {
+            // ponytail: dirs come from the user config (same root petmaker
+            // installs into), not `data_dir`, which differs only in --fake.
+            let cfg = nw_core::Config::load_default();
+            let (pd, sd) = (nw_petmaker::pets_dir(&cfg), nw_petmaker::shimeji_dir(&cfg));
+            pets.set_user_dirs(&pd, &sd);
+            overlay.set_shimeji_dir(sd);
+        }
         Self {
-            pets: Rc::new(RefCell::new(PetsRuntime::load(&data_dir, &assets))),
-            overlay: Overlay::new(),
+            pets: Rc::new(RefCell::new(pets)),
+            overlay,
             st,
             host,
             accounts: None,
@@ -212,6 +277,34 @@ impl AppView {
         self.pets.borrow_mut().set_displays(d);
     }
 
+    /// Run queued install / create / remove requests on the background
+    /// executor, then rescan packs. Failures go to the log (the pets screen has
+    /// no toast). True = something was queued.
+    fn pets_jobs(&mut self, cx: &mut Context<Self>) -> bool {
+        let reqs = self.pets.borrow_mut().take_requests();
+        if reqs.is_empty() {
+            return false;
+        }
+        let task = cx.background_spawn(async move {
+            let cfg = nw_core::Config::load_default();
+            for r in reqs {
+                if let Err(e) = run_pets_request(&cfg, r) {
+                    log::warn!("pets: {e}");
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            task.await;
+            let _ = this.update(cx, |v, cx| {
+                v.pets.borrow_mut().refresh_packs();
+                v.overlay.reset_shimeji_failures();
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
     /// Drain the bus, tick, poll the updater. True = redraw.
     fn pump(&mut self, cx: &mut Context<Self>) -> bool {
         let now = now_ms();
@@ -233,6 +326,7 @@ impl AppView {
         crate::logger::check();
         dirty |= self.st.tick(now);
         dirty |= self.pets.borrow_mut().tick(now);
+        dirty |= self.pets_jobs(cx);
         self.overlay.sync(&self.pets, cx);
         if self.sh.is_some() {
             dirty |= self.shell_tick(fg, cx);
@@ -345,6 +439,7 @@ impl AppView {
             sh.cards_dirty = false;
             sh.screen_cards = screen;
             sh.panes.sync(&sh.screen_cards);
+            self.overlay.set_platforms(&sh.screen_cards);
             let z = self.st.scale.max(0.01);
             let rects: Vec<PaneRect> = sh
                 .raw_cards

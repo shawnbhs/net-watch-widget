@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 nw-shelllogic.workspace = true
-nw-ppi.workspace = true
 log.workspace = true
 
 [target.'cfg(windows)'.dependencies]

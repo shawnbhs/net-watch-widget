@@ -473,3 +473,45 @@ fn real_shared_builds_a_fresh_state() {
     assert_eq!(s.snap().code, "?");
     assert!(!s.stop.is_set());
 }
+
+#[cfg(unix)]
+mod unix_route {
+    use super::*;
+    use nw_netcut::unix::RunOut;
+    use nw_netcut::{CmdRunner, Platform, UnixNetCut};
+    use std::time::Duration;
+
+    #[derive(Clone)]
+    struct Fake(std::sync::Arc<Mutex<Vec<String>>>);
+    impl CmdRunner for Fake {
+        fn run(&self, a: &[String], _t: Duration) -> RunOut {
+            let j = a.join(" ");
+            self.0.lock().push(j.clone());
+            let off = self.0.lock().iter().any(|c| c == "nmcli networking off");
+            let out = if off { "disabled" } else { "enabled" };
+            RunOut {
+                rc: 0,
+                stdout: out.into(),
+                stderr: String::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn net_toggle_routes_to_unix_backend() {
+        let d = tempfile::tempdir().unwrap();
+        let mut env = std::collections::HashMap::new();
+        env.insert(
+            "NET_STATE_FILE".to_string(),
+            d.path().join("st.json").to_string_lossy().into_owned(),
+        );
+        let cfg = nw_core::Config::from_maps(Default::default(), env);
+        let fake = Fake(Default::default());
+        let nc = UnixNetCut::new(&cfg, fake.clone(), Platform::Linux, d.path().join("sys"));
+        let fx = RealFx::with_backend(&cfg, Backend(Box::new(nc)));
+        let mut seen = vec![];
+        let out = fx.net_toggle(&mut |s| seen.push(s.up));
+        assert!(out.is_some_and(|o| o.ok));
+        assert!(fake.0.lock().iter().any(|c| c == "nmcli networking off"));
+    }
+}

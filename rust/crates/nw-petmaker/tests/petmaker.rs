@@ -55,7 +55,7 @@ fn build_roundtrips_through_manifest() {
     assert!(dir.ends_with("my-pet"));
     assert!(dir.join("blue_idle_8fps.gif").is_file());
     assert!(dir.join("icon.png").is_file() && dir.join("meta.json").is_file());
-    let m = nw_screen_pets::manifest::build_manifest(t.path());
+    let m = nw_pets_engine::manifest::build_manifest(t.path());
     assert_eq!(m.len(), 1);
     let v = &m[0].variants[0];
     assert_eq!(v.color, "blue");
@@ -156,7 +156,7 @@ fn install_species_zip_list_remove_trash() {
     assert_eq!(r.skipped, 1);
     assert!(!r.installed.path.join("run.exe").exists());
     assert_eq!(
-        nw_screen_pets::manifest::build_manifest(&pets_dir(&c)).len(),
+        nw_pets_engine::manifest::build_manifest(&pets_dir(&c)).len(),
         1
     );
     assert!(matches!(

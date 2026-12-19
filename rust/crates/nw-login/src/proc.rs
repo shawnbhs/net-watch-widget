@@ -288,10 +288,10 @@ mod unix_tests {
     fn kill_tree_takes_grandchild_group() {
         let d = tempfile::tempdir().unwrap();
         let l = RealLauncher;
-        let argv: Vec<String> = ["/bin/sh", "-c", "sleep 30 & wait"].map(String::from).to_vec();
-        let mut c = l
-            .spawn(&argv, &BTreeMap::new(), d.path(), false)
-            .unwrap();
+        let argv: Vec<String> = ["/bin/sh", "-c", "sleep 30 & wait"]
+            .map(String::from)
+            .to_vec();
+        let mut c = l.spawn(&argv, &BTreeMap::new(), d.path(), false).unwrap();
         assert_eq!(c.poll(), Ok(None));
         c.kill_tree().unwrap();
         assert!(c.wait(5.0));

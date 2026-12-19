@@ -210,7 +210,10 @@ pub fn roaming_dir(cfg: &Config, name: &str) -> PathBuf {
     if cfg!(target_os = "macos") {
         return cfg.home().join("Library/Application Support").join(name);
     }
-    if let Some(x) = cfg.env_only("XDG_CONFIG_HOME").filter(|x| x.starts_with('/')) {
+    if let Some(x) = cfg
+        .env_only("XDG_CONFIG_HOME")
+        .filter(|x| x.starts_with('/'))
+    {
         return PathBuf::from(x).join(name);
     }
     cfg.home().join(".config").join(name)

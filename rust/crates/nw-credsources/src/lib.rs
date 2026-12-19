@@ -109,7 +109,11 @@ pub struct SystemGh;
 impl GhCli for SystemGh {
     fn which(&self) -> Option<String> {
         let path = std::env::var_os("PATH")?;
-        let names: &[&str] = if cfg!(windows) { &["gh.exe", "gh"] } else { &["gh"] };
+        let names: &[&str] = if cfg!(windows) {
+            &["gh.exe", "gh"]
+        } else {
+            &["gh"]
+        };
         std::env::split_paths(&path)
             .flat_map(|d| names.iter().map(move |n| d.join(n)))
             .find(|p| p.is_file())

@@ -418,11 +418,7 @@ impl SandboxManager {
         #[cfg(unix)]
         {
             let suffix = crate::spec::provider_env_spec(&self.settings, provider)?.login_suffix;
-            crate::proc::discover_login_argv(
-                provider,
-                &suffix,
-                std::env::var_os("PATH").as_deref(),
-            )
+            crate::proc::discover_login_argv(provider, &suffix, std::env::var_os("PATH").as_deref())
         }
         #[cfg(not(unix))]
         {

@@ -11,6 +11,10 @@ pub const TASK_NAME: &str = "\\IPBar Watchdog";
 pub const ENV_PY: &str = "NET_WATCH_PYTHON";
 pub const FAKE_ROOT_ENV: &str = "NW_MIGRATE_FAKE_ROOT";
 pub const EXPORT_FILE: &str = "export-for-rust.json";
+/// Max accepted size of the export file.
+pub const EXPORT_MAX_BYTES: u64 = 1024 * 1024;
+/// Only export schema version understood.
+pub const EXPORT_VERSION: u64 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Proc {
@@ -117,7 +121,7 @@ fn proc_matches(p: &Proc) -> bool {
     let n = p.name.to_ascii_lowercase();
     let c = p.cmdline.to_ascii_lowercase();
     (n == "electron.exe" && c.contains("net-watch"))
-        || (n.starts_with("python") && c.contains("sidecar.py") && c.contains("net-watch"))
+        || (n == "pythonw.exe" && c.contains("sidecar.py") && c.contains("net-watch"))
 }
 
 /// First `<tag>..</tag>` text in a Task Scheduler XML.
@@ -249,6 +253,39 @@ fn timestamp() -> String {
     )
 }
 
+/// Parses the Electron writer's `{version:1, exportedAt, miniAi, pets}`
+/// (app/electron/rustbridge.js buildExport). Returns (file name, value) pairs; null values skipped.
+pub fn read_export(f: &Path) -> Result<Vec<(&'static str, serde_json::Value)>, String> {
+    let len = std::fs::metadata(f)
+        .map_err(|e| format!("stat {}: {e}", f.display()))?
+        .len();
+    if len > EXPORT_MAX_BYTES {
+        return Err(format!(
+            "{EXPORT_FILE} too large ({len} bytes, max {EXPORT_MAX_BYTES})"
+        ));
+    }
+    let txt = std::fs::read_to_string(f).map_err(|e| format!("read {}: {e}", f.display()))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&txt).map_err(|e| format!("bad {EXPORT_FILE}: {e}"))?;
+    match v.get("version").and_then(|x| x.as_u64()) {
+        Some(EXPORT_VERSION) => {}
+        other => {
+            return Err(format!(
+                "unsupported {EXPORT_FILE} version {} (supported: {EXPORT_VERSION})",
+                other.map_or_else(|| "missing".to_string(), |n| n.to_string())
+            ));
+        }
+    }
+    Ok([("miniAi", "ai_picker.json"), ("pets", "pets.json")]
+        .into_iter()
+        .filter_map(|(key, out)| {
+            v.get(key)
+                .filter(|x| !x.is_null())
+                .map(|x| (out, x.clone()))
+        })
+        .collect())
+}
+
 /// Applies the migration. The rollback file is written BEFORE any change.
 pub fn apply(sys: &dyn System, dirs: &Dirs, d: &Detection) -> Result<ApplyReport, String> {
     let ts = timestamp();
@@ -263,19 +300,14 @@ pub fn apply(sys: &dyn System, dirs: &Dirs, d: &Detection) -> Result<ApplyReport
     };
     let mut imports: Vec<(PathBuf, String)> = Vec::new();
     if let Some(f) = &d.export_file {
-        let txt = std::fs::read_to_string(f).map_err(|e| format!("read {}: {e}", f.display()))?;
-        let v: serde_json::Value =
-            serde_json::from_str(&txt).map_err(|e| format!("bad {EXPORT_FILE}: {e}"))?;
-        for (key, out) in [("pets", "pets.json"), ("aiPicker", "ai_picker.json")] {
-            if let Some(x) = v.get(key) {
-                let p = dirs.rust.join("imported").join(out);
-                let prev = std::fs::read_to_string(&p).ok();
-                rb.imported.insert(p.display().to_string(), prev);
-                imports.push((
-                    p,
-                    serde_json::to_string_pretty(x).map_err(|e| e.to_string())?,
-                ));
-            }
+        for (out, x) in read_export(f)? {
+            let p = dirs.rust.join("imported").join(out);
+            let prev = std::fs::read_to_string(&p).ok();
+            rb.imported.insert(p.display().to_string(), prev);
+            imports.push((
+                p,
+                serde_json::to_string_pretty(&x).map_err(|e| e.to_string())?,
+            ));
         }
     }
     let rb_path = dirs.rust.join("migration").join(format!("{ts}.json"));
@@ -287,12 +319,32 @@ pub fn apply(sys: &dyn System, dirs: &Dirs, d: &Detection) -> Result<ApplyReport
         Err(e) => errors.push(format!("{what}: {e}")),
     };
     for p in &d.procs {
+        // Never kill anything but electron.exe / pythonw.exe running net-watch.
+        if !proc_matches(p) {
+            note(
+                format!("skipped pid {} ({})", p.pid, p.name),
+                Err("not a net-watch process".into()),
+            );
+            continue;
+        }
         note(format!("stopped pid {}", p.pid), sys.kill(p.pid));
     }
     for (n, _) in &d.run_values {
         note(format!("removed Run value {n}"), sys.remove_run_value(n));
     }
-    if d.task_xml.is_some() {
+    // Task is only deleted when its XML is recorded in the rollback file on disk.
+    let task_saved = d.task_xml.is_some()
+        && std::fs::read_to_string(&rb_path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Rollback>(&t).ok())
+            .is_some_and(|r| r.task_xml == d.task_xml);
+    if d.task_xml.is_some() && !task_saved {
+        note(
+            format!("task {TASK_NAME} not deleted"),
+            Err("XML not in rollback file".into()),
+        );
+    }
+    if task_saved {
         note(
             format!("deleted task {TASK_NAME}"),
             sys.delete_task(TASK_NAME),
@@ -720,7 +772,7 @@ mod tests {
         std::fs::create_dir_all(d.old_data()).unwrap();
         std::fs::write(
             d.old_data().join(EXPORT_FILE),
-            r#"{"pets":{"a":1},"aiPicker":["x"]}"#,
+            r#"{"version":1,"exportedAt":"t","miniAi":["x"],"pets":{"a":1}}"#,
         )
         .unwrap();
         std::fs::create_dir_all(d.mirror()).unwrap();
@@ -822,5 +874,66 @@ mod tests {
             .set_run_value("IPBar", "x")
             .unwrap();
         assert_eq!(FakeSystem::from_root(t.path()).run_values().len(), 1);
+    }
+
+    #[test]
+    fn export_rejects_bad_version_and_big_file() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("e.json");
+        std::fs::write(&f, r#"{"version":2,"pets":{}}"#).unwrap();
+        assert!(read_export(&f).unwrap_err().contains("version 2"));
+        std::fs::write(&f, r#"{"pets":{}}"#).unwrap();
+        assert!(read_export(&f).unwrap_err().contains("missing"));
+        std::fs::write(&f, vec![b' '; EXPORT_MAX_BYTES as usize + 1]).unwrap();
+        assert!(read_export(&f).unwrap_err().contains("too large"));
+        std::fs::write(&f, r#"{"version":1,"miniAi":null,"pets":{"a":1}}"#).unwrap();
+        let r = read_export(&f).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0, "pets.json");
+    }
+    #[test]
+    fn apply_skips_foreign_procs_and_saves_task_first() {
+        let (_t, d) = setup();
+        let sys = FakeSystem::new(old());
+        let mut det = detect(&sys, Some(&d));
+        det.procs.push(Proc {
+            pid: 99,
+            name: "chrome.exe".into(),
+            cmdline: "net-watch".into(),
+        });
+        det.procs.push(Proc {
+            pid: 98,
+            name: "python.exe".into(),
+            cmdline: "sidecar.py net-watch".into(),
+        });
+        sys.state.borrow_mut().procs.push(det.procs[1].clone());
+        let r = apply(&sys, &d, &det).unwrap();
+        assert_eq!(sys.state.borrow().killed, vec![7]);
+        assert_eq!(r.errors.len(), 2);
+        let rb: Rollback =
+            serde_json::from_str(&std::fs::read_to_string(&r.rollback_file).unwrap()).unwrap();
+        assert_eq!(rb.task_xml.as_deref(), Some(XML));
+        assert!(sys.state.borrow().task.is_none());
+    }
+    #[test]
+    fn bad_export_aborts_before_any_change() {
+        let (_t, d) = setup();
+        std::fs::write(d.old_data().join(EXPORT_FILE), r#"{"version":9}"#).unwrap();
+        let sys = FakeSystem::new(old());
+        assert!(apply(&sys, &d, &detect(&sys, Some(&d))).is_err());
+        assert_eq!(sys.state.borrow().run.len(), 3);
+        assert!(sys.state.borrow().task.is_some());
+    }
+    /// Read-only probe of the REAL machine: `cargo test -p nw-migrate -- --ignored --nocapture`.
+    /// detect() only reads: registry Run key/Environment (open_subkey, no write flags),
+    /// `schtasks /Query /XML`, `Get-CimInstance Win32_Process`, and fs is_dir/is_file checks.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn real_detect_readonly() {
+        let sys = real::RealSystem;
+        let det = detect(&sys, Dirs::from_env().as_ref());
+        println!("{}", serde_json::to_string_pretty(&det).unwrap());
+        println!("{:#?}", plan(&det));
     }
 }

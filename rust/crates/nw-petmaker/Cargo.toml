@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 nw-core.workspace = true
-nw-screen-pets.workspace = true
+nw-pets-engine.workspace = true
 image.workspace = true
 gif.workspace = true
 zip.workspace = true

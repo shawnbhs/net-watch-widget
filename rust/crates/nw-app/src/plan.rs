@@ -266,19 +266,11 @@ pub fn is_velopack_install(exe: &Path, exists: impl Fn(&Path) -> bool) -> bool {
     };
     #[cfg(target_os = "macos")]
     {
-        // `<X>.app/Contents/MacOS/net-watch` + `Contents/UpdateMac`.
-        dir.file_name().is_some_and(|n| n == "MacOS")
-            && dir
-                .parent()
-                .is_some_and(|c| exists(&c.join("UpdateMac")))
+        mac_layout(dir, &exists)
     }
     #[cfg(target_os = "linux")]
     {
-        // AppImage (mounted exe + `$APPIMAGE`) or `<root>/current/net-watch`
-        // beside `<root>/UpdateNix`.
-        std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty())
-            || (dir.file_name().is_some_and(|n| n == "current")
-                && dir.parent().is_some_and(|r| exists(&r.join("UpdateNix"))))
+        linux_layout(exe, dir, std::env::var_os("APPIMAGE"), &exists)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -287,6 +279,27 @@ pub fn is_velopack_install(exe: &Path, exists: impl Fn(&Path) -> bool) -> bool {
                 .parent()
                 .is_some_and(|root| exists(&root.join("Update.exe")))
     }
+}
+
+/// velopack 1.2.161 locator.rs:582-583: `<X>.app/Contents/MacOS/<exe>` with
+/// `UpdateMac` next to the exe in that same `MacOS` dir.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_layout(dir: &Path, exists: &impl Fn(&Path) -> bool) -> bool {
+    dir.file_name().is_some_and(|n| n == "MacOS") && exists(&dir.join("UpdateMac"))
+}
+
+/// velopack 1.2.161 locator.rs:482-494: AppImage mount `<mount>/usr/bin/<exe>`
+/// with `UpdateNix` in `usr/bin`; locator also needs `$APPIMAGE` (:504-535).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_layout(
+    exe: &Path,
+    dir: &Path,
+    appimage: Option<std::ffi::OsString>,
+    exists: &impl Fn(&Path) -> bool,
+) -> bool {
+    appimage.is_some_and(|v| !v.is_empty())
+        && exe.to_string_lossy().contains("/usr/bin/")
+        && exists(&dir.join("UpdateNix"))
 }
 
 /// Pet GIFs: `NET_WATCH_ASSETS`, then `<exe_dir>/assets/pets` (installed),
@@ -514,6 +527,26 @@ mod tests {
         }];
         assert!(save_picks(&p, &v));
         assert_eq!(load_picks(&p), v);
+    }
+
+    #[test]
+    fn velopack_unix_layouts() {
+        let ex = |p: &Path| p.ends_with("UpdateMac") || p.ends_with("UpdateNix");
+        let mac = Path::new("/Applications/NetWatch.app/Contents/MacOS/net-watch");
+        assert!(mac_layout(mac.parent().unwrap(), &ex));
+        assert!(!mac_layout(mac.parent().unwrap(), &|_| false));
+        assert!(!mac_layout(Path::new("/x/bin"), &ex));
+        let img = Path::new("/tmp/.mount_NetWat1/usr/bin/net-watch");
+        let ai = || Some("/h/NetWatch-linux.AppImage".into());
+        assert!(linux_layout(img, img.parent().unwrap(), ai(), &ex));
+        assert!(!linux_layout(img, img.parent().unwrap(), None, &ex));
+        assert!(!linux_layout(img, img.parent().unwrap(), ai(), &|_| false));
+        assert!(!linux_layout(
+            Path::new("/opt/x/net-watch"),
+            Path::new("/opt/x"),
+            ai(),
+            &ex
+        ));
     }
 
     #[test]

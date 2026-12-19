@@ -40,7 +40,7 @@ function RustBanner() {
     setShow(false)
   }
   return (
-    <div style={{ position: 'fixed', left: 6, right: 6, bottom: 6, zIndex: 9999, padding: '6px 8px',
+    <div className="rust-banner" style={{ position: 'fixed', left: 6, right: 6, bottom: 6, zIndex: 9999, padding: '6px 8px',
       font: '12px system-ui', color: '#fff', background: 'rgba(20,24,40,.92)', borderRadius: 8,
       display: 'flex', gap: 8, alignItems: 'center' }}>
       <span style={{ flex: 1 }}>A new faster version is available</span>

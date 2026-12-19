@@ -13,16 +13,22 @@
 //! `PetsRuntime::set_displays` physical-px displays (`nw_winctl::displays()`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, IntoElement, ParentElement, Render, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, ImageSource, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    Styled, TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, div, img, point, px,
+    size,
 };
-use nw_screen_pets::PetsRuntime;
+use nw_screen_pets::{PackKind, PetsRuntime};
 use nw_shelllogic::geometry::Rect;
-use nw_ui_kit::{set_zoom, zoom};
+use nw_shimeji::{EnvSnapshot, Pack, Sprite, World};
+use nw_ui_kit::{set_zoom, sx, zoom};
 use nw_ui_state::{Action, Cx};
 use raw_window_handle::HasWindowHandle;
 use serde_json::Value;
@@ -107,6 +113,330 @@ fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
+// ── Shimeji mascots ─────────────────────────────────────────────────────────
+
+/// Shimeji world step.
+const SHIM_TICK_MS: u64 = 40;
+/// Mascots across every pack (one `World` caps itself at the same number).
+const SHIM_MAX: usize = 50;
+
+struct Slot {
+    world: World,
+    /// (roster pet id, mascot id).
+    ids: Vec<(String, u32)>,
+}
+
+/// Runs one `nw_shimeji::World` per pack for roster rows whose species is an
+/// installed Shimeji pack under `<app_data_dir>/shimeji`. Coordinates are
+/// virtual-desktop physical px.
+#[derive(Default)]
+struct ShimejiHost {
+    dir: Option<PathBuf>,
+    slots: HashMap<String, Slot>,
+    /// Packs / pet ids that failed to load or add; retried after an install.
+    failed: HashSet<String>,
+    platforms: Vec<nw_shimeji::Rect>,
+    areas: Vec<nw_shimeji::Rect>,
+    areas_at: Option<Instant>,
+    sprites: Vec<(String, Sprite)>,
+    flips: HashMap<PathBuf, Arc<gpui::Image>>,
+    last: Option<Instant>,
+    grab: Option<String>,
+}
+
+/// RGBA8 -> PNG (stored deflate). Only used to hand a mirrored sprite to gpui
+/// (`img` cannot flip); results are cached per file.
+fn png_rgba(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    fn crc(data: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend(crc(&body).to_be_bytes());
+    }
+    let mut raw = Vec::with_capacity(rgba.len() + h as usize);
+    for row in rgba.chunks((w as usize * 4).max(1)) {
+        raw.push(0);
+        raw.extend_from_slice(row);
+    }
+    let mut z = vec![0x78, 0x01];
+    let mut parts = raw.chunks(65535).peekable();
+    if parts.peek().is_none() {
+        z.extend([1, 0, 0, 0xFF, 0xFF]);
+    }
+    while let Some(c) = parts.next() {
+        z.push(u8::from(parts.peek().is_none()));
+        z.extend((c.len() as u16).to_le_bytes());
+        z.extend((!(c.len() as u16)).to_le_bytes());
+        z.extend_from_slice(c);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + u32::from(x)) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend(((b << 16) | a).to_be_bytes());
+    let mut ihdr = Vec::new();
+    ihdr.extend(w.to_be_bytes());
+    ihdr.extend(h.to_be_bytes());
+    ihdr.extend([8, 6, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+fn in_box(s: &Sprite, x: f64, y: f64) -> bool {
+    x >= f64::from(s.x)
+        && y >= f64::from(s.y)
+        && x < f64::from(s.x) + f64::from(s.w)
+        && y < f64::from(s.y) + f64::from(s.h)
+}
+
+/// Window-local logical px -> virtual-desktop physical px.
+fn to_virtual(lx: f32, ly: f32, origin: (f64, f64), scale: f64) -> (f64, f64) {
+    (
+        f64::from(lx) * scale + origin.0,
+        f64::from(ly) * scale + origin.1,
+    )
+}
+
+impl ShimejiHost {
+    /// (pet id, pack, character) for roster rows that are Shimeji packs.
+    fn wanted(&self, pets: &PetsRuntime) -> Vec<(String, String, String)> {
+        pets.store
+            .state
+            .pets
+            .iter()
+            .filter_map(|r| {
+                let sp = r.species_id();
+                let is_pack = pets
+                    .packs
+                    .iter()
+                    .any(|k| k.kind == PackKind::Shimeji && k.name == sp);
+                let id = r.id().filter(|_| is_pack)?;
+                Some((
+                    id.to_string(),
+                    sp.to_string(),
+                    r.color().unwrap_or("").to_string(),
+                ))
+            })
+            .take(SHIM_MAX)
+            .collect()
+    }
+
+    fn env(&mut self) -> EnvSnapshot {
+        if self
+            .areas_at
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(2))
+        {
+            self.areas = nw_winctl::displays()
+                .iter()
+                .map(|d| {
+                    let w = d.work_area;
+                    nw_shimeji::Rect::new(
+                        f64::from(w.x),
+                        f64::from(w.y),
+                        f64::from(w.width),
+                        f64::from(w.height),
+                    )
+                })
+                .collect();
+            self.areas_at = Some(Instant::now());
+        }
+        EnvSnapshot {
+            work_areas: self.areas.clone(),
+            cursor: nw_winctl::cursor_pos().map_or((0.0, 0.0), |p| (p.x, p.y)),
+            platforms: self.platforms.clone(),
+        }
+    }
+
+    fn reconcile(&mut self, want: &[(String, String, String)], env: &EnvSnapshot) {
+        for (pack, slot) in &mut self.slots {
+            let w = &mut slot.world;
+            slot.ids.retain(|(pid, mid)| {
+                let keep = want.iter().any(|x| &x.0 == pid && &x.1 == pack);
+                if !keep {
+                    w.remove_mascot(*mid);
+                }
+                keep
+            });
+        }
+        self.slots.retain(|_, s| !s.ids.is_empty());
+        let origin = env.work_areas.first().map_or((0.0, 0.0), |a| (a.x, a.y));
+        for (pid, pack, character) in want {
+            let have = self
+                .slots
+                .get(pack)
+                .is_some_and(|s| s.ids.iter().any(|(p, _)| p == pid));
+            if have || self.failed.contains(pack) || self.failed.contains(pid) {
+                continue;
+            }
+            if !self.slots.contains_key(pack) {
+                let Some(dir) = &self.dir else { continue };
+                match Pack::load(&dir.join(pack)) {
+                    Ok(p) => {
+                        let slot = Slot {
+                            world: World::new(Arc::new(p)),
+                            ids: Vec::new(),
+                        };
+                        self.slots.insert(pack.clone(), slot);
+                    }
+                    Err(e) => {
+                        log::warn!("shimeji pack {pack}: {e}");
+                        self.failed.insert(pack.clone());
+                        continue;
+                    }
+                }
+            }
+            let Some(slot) = self.slots.get_mut(pack) else {
+                continue;
+            };
+            let x = origin.0 + 120.0 + 40.0 * (slot.ids.len() % 20) as f64;
+            let y = origin.1 + 40.0;
+            let id = slot
+                .world
+                .add_mascot(character, x, y, env)
+                .or_else(|| slot.world.add_mascot("", x, y, env));
+            match id {
+                Some(id) => slot.ids.push((pid.clone(), id)),
+                None => {
+                    log::warn!("shimeji {pack}: cannot add mascot {pid}");
+                    self.failed.insert(pid.clone());
+                }
+            }
+        }
+    }
+
+    /// One 40 ms step: sync mascots with the roster, advance every world.
+    fn step(&mut self, pets: &PetsRuntime) {
+        let env = self.env();
+        let want = self.wanted(pets);
+        self.reconcile(&want, &env);
+        let dt = self
+            .last
+            .replace(Instant::now())
+            .map_or(SHIM_TICK_MS as u32, |t| {
+                t.elapsed().as_millis().min(400) as u32
+            });
+        let mut out = Vec::new();
+        for (pack, slot) in &mut self.slots {
+            out.extend(
+                slot.world
+                    .tick(dt, &env)
+                    .into_iter()
+                    .map(|s| (pack.clone(), s)),
+            );
+        }
+        self.sprites = out;
+    }
+
+    /// Cursor (virtual px) is on a mascot, or one is being dragged.
+    fn hit(&self, x: f64, y: f64) -> bool {
+        self.grab.is_some() || self.sprites.iter().any(|(_, s)| in_box(s, x, y))
+    }
+
+    fn down(&mut self, x: f64, y: f64) -> bool {
+        let env = self.env();
+        for (pack, slot) in &mut self.slots {
+            if slot.world.pointer_down(x, y, &env).is_some() {
+                self.grab = Some(pack.clone());
+                return true;
+            }
+        }
+        false
+    }
+
+    fn drag(&mut self, x: f64, y: f64) {
+        if let Some(slot) = self.grab.as_ref().and_then(|p| self.slots.get_mut(p)) {
+            slot.world.pointer_move(x, y);
+        }
+    }
+
+    fn up(&mut self) {
+        let Some(pack) = self.grab.take() else { return };
+        let env = self.env();
+        if let Some(slot) = self.slots.get_mut(&pack) {
+            slot.world.pointer_up(&env);
+        }
+    }
+
+    fn source(&mut self, pack: &str, s: &Sprite) -> ImageSource {
+        if !s.flip {
+            return ImageSource::from(s.image.clone());
+        }
+        if let Some(i) = self.flips.get(&s.image) {
+            return ImageSource::from(i.clone());
+        }
+        let Some(im) = self
+            .slots
+            .get(pack)
+            .and_then(|sl| sl.world.pack().image(&s.image, true))
+        else {
+            return ImageSource::from(s.image.clone());
+        };
+        let png = png_rgba(im.width(), im.height(), im.as_raw());
+        let i = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png));
+        if self.flips.len() > 2000 {
+            self.flips.clear();
+        }
+        self.flips.insert(s.image.clone(), i.clone());
+        ImageSource::from(i)
+    }
+
+    /// One absolutely positioned `img` per mascot (design px == physical px).
+    fn layer(
+        &mut self,
+        host: &Rc<RefCell<Self>>,
+        origin: (f64, f64),
+        scale: f64,
+    ) -> Vec<AnyElement> {
+        let sprites = self.sprites.clone();
+        let mut out = Vec::new();
+        for (pack, s) in &sprites {
+            if s.w == 0 || s.h == 0 {
+                continue;
+            }
+            let src = self.source(pack, s);
+            let h = host.clone();
+            out.push(
+                div()
+                    .absolute()
+                    .left(sx((f64::from(s.x) - origin.0) as f32))
+                    .top(sx((f64::from(s.y) - origin.1) as f32))
+                    .w(sx(s.w as f32))
+                    .h(sx(s.h as f32))
+                    .child(img(src).size_full())
+                    .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, w, _a| {
+                        let (x, y) =
+                            to_virtual(e.position.x.into(), e.position.y.into(), origin, scale);
+                        if let Ok(mut m) = h.try_borrow_mut() {
+                            m.down(x, y);
+                        }
+                        w.refresh();
+                    })
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+}
+
 // ── window ──────────────────────────────────────────────────────────────────
 
 /// Id of the live overlay window; ids stop an old window's Drop from clearing
@@ -126,6 +456,9 @@ impl Shared {
 
 struct OverlayView {
     pets: Rc<RefCell<PetsRuntime>>,
+    shim: Rc<RefCell<ShimejiHost>>,
+    /// Window origin in virtual-desktop physical px (last target rect).
+    origin: (f64, f64),
     shared: Rc<Shared>,
     id: u64,
     hwnd: Option<isize>,
@@ -188,9 +521,14 @@ impl OverlayView {
             let Ok(p) = self.pets.try_borrow() else {
                 return true;
             };
-            (p.wants_overlay(), p.overlay_bounds())
+            let sh = !self
+                .shim
+                .try_borrow()
+                .map_or(true, |s| s.wanted(&p).is_empty());
+            (p.wants_overlay() || sh, p.overlay_bounds())
         };
         let target = rect_target(bounds);
+        self.origin = (f64::from(target.x), f64::from(target.y));
         if self.hwnd.is_none() {
             self.hwnd = hwnd_of(window);
             if let Some(h) = self.hwnd {
@@ -223,11 +561,24 @@ impl OverlayView {
                 .pets
                 .try_borrow()
                 .map(|p| p.overlay_hit(x, y))
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || self.shim.try_borrow().is_ok_and(|s| s.hit(c.x, c.y));
             let want = !hit;
             if self.click_through != Some(want) && nw_winctl::set_click_through(h, want) {
                 self.click_through = Some(want);
             }
+        }
+        cx.notify();
+        true
+    }
+
+    /// One 40 ms Shimeji step. `false` = stop the loop.
+    fn shim_step(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.dead {
+            return false;
+        }
+        if let (Ok(p), Ok(mut s)) = (self.pets.try_borrow(), self.shim.try_borrow_mut()) {
+            s.step(&p);
         }
         cx.notify();
         true
@@ -259,8 +610,30 @@ impl Render for OverlayView {
             Ok(p) => nw_screen_pets::overlay_view(&p, &cxs, window, cx),
             Err(_) => div().into_any_element(),
         };
+        let scale = f64::from(window.scale_factor());
+        let layer = match self.shim.try_borrow_mut() {
+            Ok(mut s) => s.layer(&self.shim, self.origin, scale),
+            Err(_) => Vec::new(),
+        };
         set_zoom(prev);
-        div().size_full().child(el)
+        let (dm, du, origin) = (self.shim.clone(), self.shim.clone(), self.origin);
+        div()
+            .size_full()
+            .relative()
+            .child(el)
+            .children(layer)
+            .on_mouse_move(move |e: &MouseMoveEvent, _w, _a| {
+                let (x, y) = to_virtual(e.position.x.into(), e.position.y.into(), origin, scale);
+                if let Ok(mut m) = dm.try_borrow_mut() {
+                    m.drag(x, y);
+                }
+            })
+            .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, w, _a| {
+                if let Ok(mut m) = du.try_borrow_mut() {
+                    m.up();
+                }
+                w.refresh();
+            })
     }
 }
 
@@ -269,11 +642,39 @@ impl Render for OverlayView {
 pub struct Overlay {
     shared: Rc<Shared>,
     next_id: u64,
+    shim: Rc<RefCell<ShimejiHost>>,
 }
 
 impl Overlay {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `<app_data_dir>/shimeji`; roster rows naming a pack there become mascots.
+    pub fn set_shimeji_dir(&mut self, dir: PathBuf) {
+        let mut s = self.shim.borrow_mut();
+        s.dir = Some(dir);
+        s.failed.clear();
+    }
+
+    /// Retry packs that failed to load (after an install).
+    pub fn reset_shimeji_failures(&mut self) {
+        self.shim.borrow_mut().failed.clear();
+    }
+
+    /// Widget card rects (virtual-desktop physical px) mascots can stand on.
+    pub fn set_platforms(&mut self, rects: &[Rect]) {
+        self.shim.borrow_mut().platforms = rects
+            .iter()
+            .map(|r| {
+                nw_shimeji::Rect::new(
+                    f64::from(r.x),
+                    f64::from(r.y),
+                    f64::from(r.width),
+                    f64::from(r.height),
+                )
+            })
+            .collect();
     }
 
     /// Call after every pets tick/apply and on display change: opens the
@@ -284,7 +685,11 @@ impl Overlay {
     pub fn sync(&mut self, pets: &Rc<RefCell<PetsRuntime>>, cx: &mut App) {
         let (wants, b) = {
             let Ok(p) = pets.try_borrow() else { return };
-            (p.wants_overlay(), p.overlay_bounds())
+            let sh = !self
+                .shim
+                .try_borrow()
+                .map_or(true, |s| s.wanted(&p).is_empty());
+            (p.wants_overlay() || sh, p.overlay_bounds())
         };
         if decide(wants, self.shared.open.get().is_some()) == Act::Nothing {
             return;
@@ -310,7 +715,7 @@ impl Overlay {
             is_movable: false,
             ..Default::default()
         };
-        let (pets2, shared2) = (pets.clone(), self.shared.clone());
+        let (pets2, shared2, shim2) = (pets.clone(), self.shared.clone(), self.shim.clone());
         let task = cx.open_window(opts, move |window, cx| {
             cx.new(|cx: &mut Context<OverlayView>| {
                 cx.spawn_in(window, async move |this, cx| {
@@ -325,8 +730,22 @@ impl Overlay {
                     }
                 })
                 .detach();
+                cx.spawn_in(window, async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(SHIM_TICK_MS))
+                            .await;
+                        match this.update_in(cx, |v, _w, cx| v.shim_step(cx)) {
+                            Ok(true) => {}
+                            _ => break,
+                        }
+                    }
+                })
+                .detach();
                 OverlayView {
                     pets: pets2,
+                    shim: shim2,
+                    origin: (f64::from(t.x), f64::from(t.y)),
                     shared: shared2,
                     id,
                     hwnd: None,
@@ -405,6 +824,33 @@ mod tests {
         let mut other = json!({"op": "ui", "x": 1.0});
         rescale_pointer(&mut other, 2.0, 1.0);
         assert_eq!(other["x"], 1.0);
+    }
+
+    #[test]
+    fn png_is_well_formed() {
+        let png = png_rgba(2, 1, &[255, 0, 0, 255, 0, 255, 0, 128]);
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&png[12..16], b"IHDR");
+        assert_eq!(&png[png.len() - 8..], b"IEND\xAE\x42\x60\x82");
+        assert!(png_rgba(0, 0, &[]).len() > 40);
+    }
+
+    #[test]
+    fn sprite_box_and_virtual_mapping() {
+        let s = Sprite {
+            id: 1,
+            image: PathBuf::new(),
+            x: -100,
+            y: 50,
+            flip: false,
+            w: 40,
+            h: 30,
+        };
+        assert!(in_box(&s, -100.0, 50.0));
+        assert!(in_box(&s, -61.0, 79.0));
+        assert!(!in_box(&s, -60.0, 60.0));
+        assert!(!in_box(&s, -99.0, 80.0));
+        assert_eq!(to_virtual(10.0, 20.0, (-1920.0, 0.0), 2.0), (-1900.0, 40.0));
     }
 
     #[test]

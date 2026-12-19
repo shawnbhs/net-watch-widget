@@ -3859,7 +3859,7 @@ dependencies = [
  "gif",
  "image",
  "nw-core",
- "nw-screen-pets",
+ "nw-pets-engine",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -4132,7 +4132,6 @@ name = "nw-winctl"
 version = "0.1.0"
 dependencies = [
  "log",
- "nw-ppi",
  "nw-shelllogic",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

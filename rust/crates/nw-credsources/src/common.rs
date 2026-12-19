@@ -185,7 +185,11 @@ mod keychain_tests {
     use super::keychain_note;
     #[test]
     fn keychain_only_on_mac_claude() {
-        assert!(keychain_note("claude", true).unwrap().contains("credentials in keychain"));
+        assert!(
+            keychain_note("claude", true)
+                .unwrap()
+                .contains("credentials in keychain")
+        );
         assert!(keychain_note("claude", false).is_none());
         assert!(keychain_note("codex", true).is_none());
     }

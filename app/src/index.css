@@ -499,3 +499,6 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .nw-fade-edges { transition: none; }
 }
+
+/* Rust banner: the docked tab is ~60px wide, a banner there would cover it. */
+@media (max-width: 140px) { .rust-banner { display: none !important; } }

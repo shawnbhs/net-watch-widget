@@ -2,7 +2,7 @@
 
 use crate::{Error, Result, sanitize_name};
 use image::{GenericImageView, RgbaImage, imageops};
-use nw_screen_pets::manifest::ACTIONS;
+use nw_pets_engine::manifest::ACTIONS;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 

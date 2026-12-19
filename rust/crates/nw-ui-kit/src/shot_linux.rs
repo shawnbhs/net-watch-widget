@@ -79,3 +79,58 @@ pub fn capture(title: &str, out: &std::path::Path) -> Result<(u32, u32), String>
         .map_err(|e| format!("png: {e}"))?;
     Ok((w, h))
 }
+
+#[cfg(test)]
+mod live {
+    /// Manual: `NW_B9_BIN=<net-watch> NW_B9_OUT=<dir> cargo test -p nw-ui-kit live -- --ignored`.
+    /// Spawns `net-watch --shot` on X11 (WAYLAND_DISPLAY removed: gpui picks Wayland when it
+    /// is set, see gpui_platform_linux display_connection::select_backend) and polls `capture`
+    /// while the window is up (the app's own capture is cfg(windows)).
+    #[test]
+    #[ignore]
+    fn live_capture_xmessage() {
+        let mut c = std::process::Command::new("xmessage")
+            .args(["-name", "b9test", "hello"])
+            .env_remove("WAYLAND_DISPLAY")
+            .env("DISPLAY", ":0")
+            .spawn()
+            .expect("xmessage");
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let out = std::env::var("NW_B9_OUT").unwrap_or_default();
+        let r = super::capture(
+            "b9test",
+            &std::path::PathBuf::from(out).join("B9-linux-xmessage.png"),
+        );
+        let _ = c.kill();
+        let _ = c.wait();
+        println!("xmessage: {r:?}");
+        assert!(r.is_ok());
+    }
+
+    #[test]
+    #[ignore]
+    fn live_capture() {
+        let (Ok(bin), Ok(out)) = (std::env::var("NW_B9_BIN"), std::env::var("NW_B9_OUT")) else {
+            return;
+        };
+        for s in ["mini_top", "compact", "full", "pets_settings"] {
+            let png = std::path::PathBuf::from(&out).join(format!("B9-linux-{s}.png"));
+            let mut c = std::process::Command::new(&bin)
+                .args(["--shot", "/tmp/b9-app.png", "--scenario", s])
+                .env_remove("WAYLAND_DISPLAY")
+                .env("DISPLAY", ":0")
+                .spawn()
+                .expect("spawn");
+            let mut res = Err("never".to_string());
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                res = super::capture("net-watch-rs shot", &png);
+                if res.is_ok() {
+                    break;
+                }
+            }
+            let _ = c.wait();
+            println!("{s}: {res:?}");
+        }
+    }
+}

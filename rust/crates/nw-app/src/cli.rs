@@ -34,6 +34,12 @@ pub struct Opts {
 pub enum Route {
     /// `acct <args...>`: run nw-acct, exit with its code, no window.
     Acct(Vec<String>),
+    /// `migrate <args...>`: nw-migrate CLI.
+    Migrate(Vec<String>),
+    /// `pets <args...>`: nw-petmaker CLI.
+    Pets(Vec<String>),
+    /// `shimeji-check PACKDIR`.
+    ShimejiCheck(Vec<String>),
     Widget(Run),
 }
 
@@ -58,6 +64,13 @@ pub const DEFAULT_SCENARIO: &str = "full";
 pub fn route(args: Vec<String>) -> Result<Route, clap::Error> {
     if args.get(1).map(String::as_str) == Some("acct") {
         return Ok(Route::Acct(args.into_iter().skip(2).collect()));
+    }
+    let rest = || args.iter().skip(2).cloned().collect::<Vec<_>>();
+    match args.get(1).map(String::as_str) {
+        Some("migrate") => return Ok(Route::Migrate(rest())),
+        Some("pets") => return Ok(Route::Pets(rest())),
+        Some("shimeji-check") => return Ok(Route::ShimejiCheck(rest())),
+        _ => {}
     }
     let o = Opts::try_parse_from(args)?;
     Ok(Route::Widget(resolve(o)))
@@ -114,6 +127,19 @@ mod tests {
             Route::Acct(vec!["list".into(), "--json".into(), "--hidden".into()])
         );
         assert_eq!(r(&["acct"]), Route::Acct(vec![]));
+    }
+
+    #[test]
+    fn library_subcommands_route() {
+        assert_eq!(
+            r(&["migrate", "apply", "--yes"]),
+            Route::Migrate(vec!["apply".into(), "--yes".into()])
+        );
+        assert_eq!(r(&["pets", "list"]), Route::Pets(vec!["list".into()]));
+        assert_eq!(
+            r(&["shimeji-check", "dir"]),
+            Route::ShimejiCheck(vec!["dir".into()])
+        );
     }
 
     #[test]

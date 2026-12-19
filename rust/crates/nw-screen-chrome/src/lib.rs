@@ -292,12 +292,35 @@ pub enum UpdateCard {
     Error {
         msg: String,
     },
+    /// Not a Setup install (portable/dev copy): updates are off, manual download only.
+    NotInstalled {
+        msg: String,
+    },
+}
+
+/// URL of the "Download from GitHub" action, shown only on an updater
+/// failure or a non-Velopack copy (`NOT_INSTALLED_NOTE`). None otherwise.
+/// Opened only by a click (`Action::OpenUrl`).
+pub fn download_link(s: &UiState) -> Option<&'static str> {
+    let v = s.update.as_ref()?;
+    let failed = matches!(v.state, UpdaterState::Error { .. });
+    let portable = v
+        .note
+        .as_deref()
+        .is_some_and(|n| n.starts_with(nw_updater::NOT_INSTALLED_NOTE));
+    (failed || portable).then(|| v.download_page_url())
 }
 
 /// The prompt for the current updater view, or None (Idle / Checking /
 /// UpToDate / no updater): nothing to ask the user.
 pub fn update_card(s: &UiState) -> Option<UpdateCard> {
-    match &s.update.as_ref()?.state {
+    let v = s.update.as_ref()?;
+    if download_link(s).is_some() && !matches!(v.state, UpdaterState::Error { .. }) {
+        return Some(UpdateCard::NotInstalled {
+            msg: v.note.clone().unwrap_or_default(),
+        });
+    }
+    match &v.state {
         UpdaterState::Available { version, notes } => Some(UpdateCard::Available {
             title: format!("New version {version}"),
             notes: short_notes(notes),
@@ -675,6 +698,13 @@ pub fn update_prompt(s: &UiState, cx: &Cx, window: &mut Window, app: &mut App) -
     };
     let t = Theme::of(app);
     let note = s.update.as_ref().and_then(|v| v.note.clone());
+    let download = || {
+        s.update.as_ref().map(|v| {
+            Pill::new("update-download", "Download from GitHub")
+                .title(v.download_page_url())
+                .on_click(cx.on(Action::OpenUrl(v.download_page_url().to_string())))
+        })
+    };
     let later = || {
         Pill::new("update-later", "Later")
             .title("Remind me later")
@@ -761,7 +791,18 @@ pub fn update_prompt(s: &UiState, cx: &Cx, window: &mut Window, app: &mut App) -
                         FontWeight::NORMAL,
                     ))
                 })
-                .child(button_row().child(later()));
+                .child(button_row().child(later()).children(download()));
+        }
+        UpdateCard::NotInstalled { msg } => {
+            body = body
+                .child(text_line(
+                    msg,
+                    &t,
+                    t.warn,
+                    size::ROW_LABEL,
+                    FontWeight::NORMAL,
+                ))
+                .child(button_row().child(later()).children(download()));
         }
     }
 
@@ -971,6 +1012,43 @@ mod tests {
         assert_eq!(card_surface(&s), Surface::Flat);
         s.scale = 0.5;
         assert_eq!(card_surface(&s), Surface::Flat, "flat wins over solo");
+    }
+
+    #[test]
+    fn download_link_shown_only_on_failure_or_portable() {
+        let url = "https://github.com/shawnbhs/net-watch-widget/releases/latest";
+        let mut s = fx("full");
+        assert_eq!(download_link(&s), None);
+        let v = |state, note: Option<&str>| nw_updater::View {
+            state,
+            note: note.map(Into::into),
+        };
+        for st in [
+            UpdaterState::Idle,
+            UpdaterState::Checking,
+            UpdaterState::UpToDate,
+            UpdaterState::Downloading { pct: 5 },
+            UpdaterState::ReadyToApply,
+            UpdaterState::Available {
+                version: "1".into(),
+                notes: String::new(),
+            },
+        ] {
+            s.update = Some(v(st, None));
+            assert_eq!(download_link(&s), None);
+        }
+        s.update = Some(v(UpdaterState::Error { msg: "x".into() }, None));
+        assert_eq!(download_link(&s), Some(url));
+        s.update = Some(v(UpdaterState::Idle, Some(nw_updater::NOT_INSTALLED_NOTE)));
+        assert_eq!(download_link(&s), Some(url));
+        assert!(matches!(
+            update_card(&s),
+            Some(UpdateCard::NotInstalled { .. })
+        ));
+        // a retry note alone is not a portable copy
+        s.update = Some(v(UpdaterState::Idle, Some("retrying")));
+        assert_eq!(download_link(&s), None);
+        assert_eq!(update_card(&s), None);
     }
 
     #[test]

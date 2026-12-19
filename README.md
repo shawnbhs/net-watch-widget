@@ -245,7 +245,7 @@ when the same window just leaves full screen). Set
 ### Diagnostic log
 
 The shell keeps one day of events in
-`%APPDATA%\net-watch-ui\logs\net-watch.log`: start and quit, errors, sleep,
+`<app data>\logs\net-watch.log` (Windows `%APPDATA%\net-watch-rs\logs\net-watch.log`; Linux `~/.config/net-watch-rs/logs/`; macOS `~/Library/Application Support/net-watch-rs/logs/`): start and quit, errors, sleep,
 wake, lock, monitors added or removed, the widget being moved back on screen,
 Show desktop, and every full-screen hide and show. Read it when the widget
 went missing.
@@ -415,7 +415,7 @@ User pets live in your app data folder (`<app data>` below):
 | OS | `<app data>` |
 |---|---|
 | Windows | `%APPDATA%\net-watch-rs` |
-| Linux | `~/.config/net-watch-rs` |
+| Linux | `$XDG_CONFIG_HOME/net-watch-rs`, else `~/.config/net-watch-rs` |
 | macOS | `~/Library/Application Support/net-watch-rs` |
 
 ### Install a pack
@@ -451,7 +451,8 @@ You can also build that folder by hand and copy it into `<app data>/pets/`.
 
 Everything is optional. **The widget runs correctly with no configuration at
 all.** To change something, put a `.env` file (`KEY=VALUE` lines) in
-`<app data>`; restart the widget after editing it. A `.env` value wins over the
+the **same folder as the executable** (`net-watch` / `net-watch.exe`; inside
+`NetWatch.app/Contents/MacOS/` on macOS); restart the widget after editing it. A `.env` value wins over the
 process environment, which wins over the default.
 
 | Key | Default | What it does |
@@ -684,7 +685,7 @@ roll. That is normal — the file changing under you is the refresh working.
 
 | | |
 |---|---|
-| Default | `%APPDATA%\net-watch-ui\accounts.json` |
+| Default | `<app data>/accounts.json` (Windows `%APPDATA%\net-watch-rs`, macOS `~/Library/Application Support/net-watch-rs`, Linux `$XDG_CONFIG_HOME/net-watch-rs` or `~/.config/net-watch-rs`) |
 | Override | `AI_ACCOUNTS_FILE` in `.env` |
 
 **This file holds live credentials.** It is created with owner-only permissions,

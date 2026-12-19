@@ -1,7 +1,7 @@
 //! Pack installer: zip or folder -> user pets / shimeji dir.
 
 use crate::{Error, Result, pets_dir, sanitize_name, shimeji_dir};
-use nw_screen_pets::manifest::parse_clip;
+use nw_pets_engine::manifest::parse_clip;
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};

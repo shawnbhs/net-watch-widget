@@ -6,3 +6,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+nw-shimeji-expr.workspace = true
+roxmltree.workspace = true
+image.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

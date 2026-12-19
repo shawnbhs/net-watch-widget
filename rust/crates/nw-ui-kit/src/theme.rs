@@ -149,6 +149,43 @@ pub struct Theme {
     pub font_fallbacks: &'static [&'static str],
 }
 
+/// Primary UI font per OS. Windows is the original index.css:77 stack, unchanged.
+#[cfg(windows)]
+pub const FONT_FAMILY: &str = "Segoe UI Variable Display";
+#[cfg(target_os = "macos")]
+pub const FONT_FAMILY: &str = ".SystemUIFont";
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const FONT_FAMILY: &str = "Inter";
+
+/// Fallbacks after FONT_FAMILY: the OS text faces, its colour emoji face, then the
+/// Persian stack (Vazirmatn, Noto Sans Arabic) on every OS. Persian glyphs are only
+/// reached when the earlier faces lack them, so Latin rendering is unchanged.
+#[cfg(windows)]
+pub const FONT_FALLBACKS: &[&str] = &[
+    "Segoe UI",
+    "Segoe UI Emoji",
+    "Segoe UI Symbol",
+    "Tahoma",
+    "Vazirmatn",
+    "Noto Sans Arabic",
+];
+#[cfg(target_os = "macos")]
+pub const FONT_FALLBACKS: &[&str] = &[
+    "SF Pro Text",
+    "Helvetica Neue",
+    "Apple Color Emoji",
+    "Vazirmatn",
+    "Noto Sans Arabic",
+];
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const FONT_FALLBACKS: &[&str] = &[
+    "Noto Sans",
+    "DejaVu Sans",
+    "Noto Color Emoji",
+    "Vazirmatn",
+    "Noto Sans Arabic",
+];
+
 impl Default for Theme {
     fn default() -> Self {
         Self::NET_WATCH
@@ -187,8 +224,8 @@ impl Theme {
         bar_track: white(0.12),
         ring_track: white(0.14),
         tooltip_bg: c(23, 29, 39, 0.97),
-        font_family: "Segoe UI Variable Display",
-        font_fallbacks: &["Segoe UI", "Segoe UI Emoji", "Segoe UI Symbol", "Tahoma"],
+        font_family: FONT_FAMILY,
+        font_fallbacks: FONT_FALLBACKS,
     };
 
     /// Theme installed as a GPUI global, or the default one.
@@ -404,5 +441,46 @@ mod tests {
         assert!((g.r - g.g).abs() < 1e-3 && (g.g - g.b).abs() < 1e-3);
         assert_eq!(saturate(hex(0xD97757), 1.0).r, hex(0xD97757).r);
         assert_eq!(brighten(hex(0xffffff), 1.1).r, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+
+    #[test]
+    fn persian_fallbacks_last_on_every_os() {
+        let n = FONT_FALLBACKS.len();
+        assert_eq!(&FONT_FALLBACKS[n - 2..], ["Vazirmatn", "Noto Sans Arabic"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_stack_unchanged() {
+        assert_eq!(FONT_FAMILY, "Segoe UI Variable Display");
+        assert_eq!(
+            &FONT_FALLBACKS[..4],
+            ["Segoe UI", "Segoe UI Emoji", "Segoe UI Symbol", "Tahoma"]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_stack() {
+        assert_eq!(FONT_FAMILY, "Inter");
+        assert_eq!(
+            &FONT_FALLBACKS[..3],
+            ["Noto Sans", "DejaVu Sans", "Noto Color Emoji"]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_stack() {
+        assert_eq!(FONT_FAMILY, ".SystemUIFont");
+        assert_eq!(
+            &FONT_FALLBACKS[..3],
+            ["SF Pro Text", "Helvetica Neue", "Apple Color Emoji"]
+        );
     }
 }

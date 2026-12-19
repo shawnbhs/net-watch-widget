@@ -165,11 +165,26 @@ fn a_platform_with_no_probe_answers_unknown() {
     assert_eq!(p.ppi_for(rect(0, 0, 2560, 1600)), 0.0);
 }
 
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[test]
+fn nothing_is_probed_on_other_oses() {
+    assert!(native_probe().is_err());
+}
+
 #[cfg(not(windows))]
 #[test]
-fn nothing_is_probed_or_watched_off_windows() {
-    assert!(native_probe().is_err());
+fn display_changes_are_not_watched_off_windows() {
+    // Linux/macOS refresh on demand; no hotplug hook yet (ponytail: add RandR events).
     assert!(!Ppi::native().watch_display_changes());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn native_probe_never_panics_and_soft_fails_or_answers() {
+    match native_probe() {
+        Ok(rows) => assert!(rows.iter().all(|r| r.w >= 0 && r.h >= 0)),
+        Err((what, _)) => assert!(!what.is_empty()),
+    }
 }
 
 // ── 2. DEFECT 1: the cache must follow the hardware ──────────────────────────

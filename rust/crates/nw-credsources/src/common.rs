@@ -76,6 +76,14 @@ pub(crate) fn localappdata(cfg: &Config) -> PathBuf {
     }
 }
 
+/// macOS: Claude Code keeps its login in the Keychain, not a file. Reported
+/// (never read) so the UI says where the login is instead of "not found".
+pub(crate) fn keychain_note(provider: &str, macos: bool) -> Option<&'static str> {
+    (macos && provider == "claude").then_some(
+        "present but unreadable: credentials in keychain (macOS Keychain item \"Claude Code-credentials\"; no readable file exists, sign in again from the CLI to create ~/.claude/.credentials.json)",
+    )
+}
+
 pub(crate) fn exists(p: &Path) -> bool {
     !p.as_os_str().is_empty() && p.exists()
 }
@@ -170,4 +178,15 @@ pub(crate) fn loc(
 
 pub(crate) fn p2s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod keychain_tests {
+    use super::keychain_note;
+    #[test]
+    fn keychain_only_on_mac_claude() {
+        assert!(keychain_note("claude", true).unwrap().contains("credentials in keychain"));
+        assert!(keychain_note("claude", false).is_none());
+        assert!(keychain_note("codex", true).is_none());
+    }
 }

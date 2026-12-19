@@ -6,3 +6,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+nw-core.workspace = true
+nw-screen-pets.workspace = true
+image.workspace = true
+gif.workspace = true
+zip.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

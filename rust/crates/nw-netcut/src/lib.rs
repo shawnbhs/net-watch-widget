@@ -24,6 +24,10 @@ use std::time::Duration;
 mod win;
 #[cfg(windows)]
 pub use win::WinPowershell;
+pub mod unix;
+#[cfg(unix)]
+pub use unix::SysRunner;
+pub use unix::{CmdRunner, Platform, UnixNetCut};
 
 // ---------------------------------------------------------------- config
 
@@ -255,8 +259,28 @@ pub struct Outcome {
     pub msg: &'static str,
 }
 
-const fn outcome(ok: bool, msg: &'static str) -> Outcome {
+pub(crate) const fn outcome(ok: bool, msg: &'static str) -> Outcome {
     Outcome { ok, msg }
+}
+
+/// What [`NetSwitch`] needs from a kill-switch: Windows [`NetCut`] or Unix
+/// [`UnixNetCut`].
+pub trait NetBackend {
+    fn cut(&self) -> Outcome;
+    fn restore(&self) -> Outcome;
+    fn is_down(&self) -> bool;
+}
+
+impl<P: Powershell> NetBackend for NetCut<P> {
+    fn cut(&self) -> Outcome {
+        NetCut::cut(self)
+    }
+    fn restore(&self) -> Outcome {
+        NetCut::restore(self)
+    }
+    fn is_down(&self) -> bool {
+        NetCut::is_down(self)
+    }
 }
 
 pub struct NetCut<P: Powershell> {
@@ -379,8 +403,8 @@ impl NetSwitch {
     /// sidecar.py:818-823 `net_adopt` (startup): up = not every NIC disabled.
     /// A failed listing reads as "up", as Python's exception path did.
     /// Returns the state to emit.
-    pub fn adopt<P: Powershell>(&self, nc: &NetCut<P>) -> NetState {
-        let up = !nc.is_down();
+    pub fn adopt<B: NetBackend>(&self, nc: &B) -> NetState {
+        let up = !NetBackend::is_down(nc);
         let mut s = self.state.lock();
         s.up = up;
         *s
@@ -391,11 +415,7 @@ impl NetSwitch {
     /// when the core call really succeeded (fix for sidecar.py:834). The
     /// caller must trigger an immediate refresh afterwards (`_refresh_now.set()`,
     /// sidecar.py:841).
-    pub fn toggle<P: Powershell>(
-        &self,
-        nc: &NetCut<P>,
-        mut emit: impl FnMut(NetState),
-    ) -> Option<Outcome> {
+    pub fn toggle<B: NetBackend>(&self, nc: &B, mut emit: impl FnMut(NetState)) -> Option<Outcome> {
         let was_up = {
             let mut s = self.state.lock();
             if s.busy {
@@ -408,7 +428,11 @@ impl NetSwitch {
             up: was_up,
             busy: true,
         });
-        let res = if was_up { nc.cut() } else { nc.restore() };
+        let res = if was_up {
+            NetBackend::cut(nc)
+        } else {
+            NetBackend::restore(nc)
+        };
         let done = {
             let mut s = self.state.lock();
             if res.ok {
@@ -427,7 +451,10 @@ impl NetSwitch {
 /// Non-Windows stand-in: nothing runs, nothing elevates.
 #[cfg(not(windows))]
 #[derive(Debug, Default, Clone, Copy)]
-pub struct WinPowershell;
+pub struct WinPowershell {
+    // Private so callers build it with `default()` on every OS, like the Windows one.
+    _private: (),
+}
 #[cfg(not(windows))]
 impl Powershell for WinPowershell {
     fn run(&self, _script: &str, _timeout: Duration) -> (i32, String) {
@@ -440,3 +467,5 @@ impl Powershell for WinPowershell {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unix_tests;

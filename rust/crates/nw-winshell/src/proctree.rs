@@ -123,14 +123,69 @@ mod sys {
     }
 }
 
+/// Parse one `/proc/<pid>/stat` line: `pid (comm) state ppid ...`.
+/// `comm` may contain spaces and parens, so split after the LAST `)`.
+#[cfg_attr(windows, allow(dead_code))]
+fn parse_proc_stat(line: &str) -> Option<ProcEntry> {
+    let pid = line.split_whitespace().next()?.parse().ok()?;
+    let rest = line.get(line.rfind(')')? + 1..)?;
+    let ppid = rest.split_whitespace().nth(1)?.parse().ok()?;
+    Some(ProcEntry { pid, ppid })
+}
+
+/// Parse `ps -A -o pid=,ppid=` output (macOS fallback).
+#[cfg_attr(windows, allow(dead_code))]
+fn parse_ps(out: &str) -> Vec<ProcEntry> {
+    out.lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            Some(ProcEntry {
+                pid: it.next()?.parse().ok()?,
+                ppid: it.next()?.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
 #[cfg(not(windows))]
 mod sys {
-    use super::ProcEntry;
+    use super::{ProcEntry, parse_proc_stat, parse_ps};
+
+    /// Linux: `/proc/*/stat`. Elsewhere (macOS): `ps` fallback.
     pub fn snapshot() -> Vec<ProcEntry> {
-        Vec::new()
+        if cfg!(target_os = "linux") {
+            let Ok(dir) = std::fs::read_dir("/proc") else {
+                return Vec::new();
+            };
+            return dir
+                .flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .bytes()
+                        .all(|b| b.is_ascii_digit())
+                })
+                .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+                .filter_map(|l| parse_proc_stat(&l))
+                .collect();
+        }
+        std::process::Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid="])
+            .output()
+            .map(|o| parse_ps(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_default()
     }
-    pub fn terminate(_: u32) -> bool {
-        false
+
+    /// SIGKILL (TerminateProcess parity). `false` if gone or refused.
+    pub fn terminate(pid: u32) -> bool {
+        let Ok(p) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        if p <= 0 {
+            return false;
+        }
+        // SAFETY: plain syscall on an integer pid; no pointers involved.
+        unsafe { libc::kill(p, libc::SIGKILL) == 0 }
     }
 }
 
@@ -184,6 +239,28 @@ mod tests {
     /// Spawns its own throwaway tree (cmd → ping) and kills only that.
     /// `#[ignore]`: the shared brief forbids real subprocesses in the default
     /// test run; run on demand with `cargo test -p nw-winshell -- --ignored`.
+    #[test]
+    fn proc_stat_and_ps_parsing() {
+        let e = parse_proc_stat("42 (we ird) name) S 7 1 1 0").unwrap();
+        assert_eq!((e.pid, e.ppid), (42, 7));
+        assert!(parse_proc_stat("garbage").is_none());
+        let t = parse_ps(
+            "  1     0
+ 55  1
+bad
+",
+        );
+        assert_eq!(t.len(), 2);
+        assert_eq!((t[1].pid, t[1].ppid), (55, 1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_snapshot_sees_self() {
+        let me = std::process::id();
+        assert!(process_table().iter().any(|e| e.pid == me));
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "spawns real processes"]

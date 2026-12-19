@@ -67,6 +67,45 @@ pub trait SecretStore: Send + Sync {
     ) -> Result<(), StoreError>;
 }
 
+/// Atomic write; on unix the temp file is created 0600 so the vault is owner-only from the first
+/// byte (task A5). Windows keeps `nw_core::atomic_write` unchanged.
+#[cfg(not(unix))]
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    nw_core::atomic_write(path, bytes)
+}
+
+#[cfg(unix)]
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let res = (|| {
+        // A stale temp may carry looser permissions; start clean so mode(0o600) applies.
+        let _ = fs::remove_file(&tmp);
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.flush()?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return res;
+    }
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    Ok(())
+}
+
 /// Plaintext store: the branch aiaccounts.py:259-263 / 372-394 takes when
 /// aisecrets is unavailable. Atomic via `nw_core::atomic_write`.
 pub struct PlainStore;
@@ -93,7 +132,7 @@ impl SecretStore for PlainStore {
         data: &[u8],
         _allow_unreadable_overwrite: bool,
     ) -> Result<(), StoreError> {
-        nw_core::atomic_write(path, data).map_err(StoreError::Io)
+        write_private(path, data).map_err(StoreError::Io)
     }
 }
 
@@ -1129,7 +1168,7 @@ impl Vault {
         let Ok(payload) = dumps_indent2(&Value::Object(m)) else {
             return false;
         };
-        nw_core::atomic_write(&path, &payload).is_ok()
+        write_private(&path, &payload).is_ok()
     }
 
     /// aiaccounts.py:1148-1181
@@ -1341,7 +1380,7 @@ impl Vault {
                 return true;
             }
         }
-        nw_core::atomic_write(&self.marker_path(), stamp.to_string().as_bytes()).is_ok()
+        write_private(&self.marker_path(), stamp.to_string().as_bytes()).is_ok()
     }
 
     /// core.py:3781-3832 `ai_migrate_once` (minus the shell's "vault

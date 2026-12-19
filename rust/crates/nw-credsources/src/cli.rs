@@ -177,6 +177,9 @@ be out of reach. This is not an expired login.{note}",
     if let Some(s) = stale.first() {
         return Err(s.reason.clone().unwrap_or_default());
     }
+    if let Some(n) = keychain_note(provider, cfg!(target_os = "macos")) {
+        return Err(n.to_string());
+    }
     Err(missing
         .first()
         .and_then(|m| m.reason.clone())

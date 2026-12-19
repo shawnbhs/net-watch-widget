@@ -17,7 +17,11 @@ pub mod motion;
 pub mod preview;
 pub mod screen;
 pub mod scroll;
+// Window capture: Windows (PrintWindow) and Linux (X11 GetImage). macOS: not available.
 #[cfg(windows)]
+pub mod shot;
+#[cfg(target_os = "linux")]
+#[path = "shot_linux.rs"]
 pub mod shot;
 pub mod theme;
 pub mod widgets;

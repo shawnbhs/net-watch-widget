@@ -398,6 +398,7 @@ impl SandboxManager {
         let mut args = match argv {
             Some(a) if !a.is_empty() => a,
             _ => login_command(&self.settings, &p)
+                .or_else(|| self.discover_cli(&p))
                 .ok_or_else(|| format!("no login command configured for {p}"))?,
         };
         if from_env {
@@ -409,6 +410,25 @@ impl SandboxManager {
             .map_err(|e| format!("could not start the login command: {e}"))?;
         *sandbox.proc.lock() = Some(child);
         Ok(())
+    }
+
+    /// Unix only: no configured command -> `claude`/`codex` found on PATH.
+    /// Windows keeps the Python rule (explicit config required).
+    fn discover_cli(&self, provider: &str) -> Option<Vec<String>> {
+        #[cfg(unix)]
+        {
+            let suffix = crate::spec::provider_env_spec(&self.settings, provider)?.login_suffix;
+            crate::proc::discover_login_argv(
+                provider,
+                &suffix,
+                std::env::var_os("PATH").as_deref(),
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = provider;
+            None
+        }
     }
 
     /// ailogin.py:886-911.

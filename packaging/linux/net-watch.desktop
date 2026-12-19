@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Net Watch
+Comment=Network status desktop widget
+Exec=net-watch
+Icon=net-watch
+Terminal=false
+Categories=Network;Utility;
+StartupWMClass=net-watch

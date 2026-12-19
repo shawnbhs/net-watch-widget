@@ -6,7 +6,7 @@
 //! covered), writes `<png>.ok` with `ok WxH` (or `shot-failed <why>`) and
 //! quits. Without `--shot` it stays open for a human look.
 //!
-//! Used by every screen crate's `examples/preview.rs` so all screenshots are
+//! Used by every screen crate's `examples/preview_<screen>.rs` so all screenshots are
 //! produced the same way. FAKE data only (nw-ui-state fixtures).
 
 use std::time::Duration;
@@ -89,10 +89,10 @@ pub fn run_preview(
                 return;
             }
             ex.timer(Duration::from_millis(1200)).await;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let res = crate::shot::capture(title, &shot);
-            #[cfg(not(windows))]
-            let res: Result<(u32, u32), String> = Err("capture is Windows-only".into());
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let res: Result<(u32, u32), String> = Err("capture unavailable on this OS".into());
             let line = match res {
                 Ok((w, h)) => format!("ok {w}x{h}\n"),
                 Err(e) => format!("shot-failed {e}\n"),

@@ -19,6 +19,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod aead;
+pub use aead::{KeyStore, KeyringStore, VaultKey, resolve_key};
+
 use nw_core::Config;
 
 // ---------------------------------------------------------------- constants
@@ -48,6 +51,24 @@ pub const ENTROPY: &[u8] = b"net-watch-widget/ai-credential-vault/v1";
 /// aisecrets.py:185 — `CRYPTPROTECT_UI_FORBIDDEN`. `CRYPTPROTECT_LOCAL_MACHINE` (0x04)
 /// is deliberately never passed (aisecrets.py:186-188).
 pub const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x01;
+
+/// Scheme 3: ChaCha20-Poly1305, random 256-bit key held in the OS keystore (or the 0600 key-file
+/// fallback). Payload = `nonce(12) | ciphertext | tag(16)`; AAD = the 7 header bytes.
+pub const SCHEME_AEAD: u8 = 3;
+pub const BACKEND_AEAD_KEYSTORE: &str = "aead-keystore";
+pub const BACKEND_AEAD_KEYFILE: &str = "aead-keyfile";
+/// `blob_kind` of a scheme-3 blob (keystore vs key file is a property of the key, not the blob).
+pub const BACKEND_AEAD: &str = "aead-chacha20poly1305";
+/// keyring service / user.
+pub const KEYRING_SERVICE: &str = "net-watch-rs";
+pub const KEYRING_USER: &str = "vault-key";
+/// Headless fallback key file name inside the app data dir.
+pub const KEYFILE_NAME: &str = "vault.key";
+const NOTE_AEAD_KEYSTORE: &str = "ChaCha20-Poly1305 with a random key held in the OS keystore \
+(Secret Service / Keychain). Another user or a copied file cannot decrypt it. Code running as this user can.";
+const NOTE_AEAD_KEYFILE: &str = "ChaCha20-Poly1305 with a random key in an owner-only (0600) key \
+file: no OS keystore is available. Protects against a leaked vault file alone, not against \
+anyone who can read the key file.";
 
 const NOTE_DPAPI: &str = "DPAPI user scope: another user on this machine, or a copy of the \
 file taken elsewhere, cannot decrypt it. Code running as this user can.";
@@ -191,7 +212,10 @@ pub fn wrap(scheme: u8, payload: &[u8]) -> Vec<u8> {
 
 /// aisecrets.py:403-412 — true only for a genuinely DPAPI-sealed blob.
 pub fn is_protected(blob: &[u8]) -> bool {
-    matches!(parse_header(blob), Header::Scheme(SCHEME_DPAPI_USER, _))
+    matches!(
+        parse_header(blob),
+        Header::Scheme(SCHEME_DPAPI_USER | SCHEME_AEAD, _)
+    )
 }
 
 /// aisecrets.py:415-430
@@ -199,6 +223,7 @@ pub fn blob_kind(blob: &[u8]) -> &'static str {
     match parse_header(blob) {
         Header::Legacy => KIND_LEGACY,
         Header::Scheme(SCHEME_DPAPI_USER, _) => BACKEND_DPAPI,
+        Header::Scheme(SCHEME_AEAD, _) => BACKEND_AEAD,
         Header::Scheme(SCHEME_PLAINTEXT, _) => BACKEND_PLAINTEXT,
         _ => KIND_UNKNOWN,
     }
@@ -216,17 +241,70 @@ pub fn is_truthy(v: &str) -> bool {
 
 /// The envelope with its backend resolved once (aisecrets.py:228 resolves `_DPAPI`
 /// at import so a running widget cannot be flipped underneath itself).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AeadMode {
+    Off,
+    /// Resolve the process-wide key on first use (linux/macOS default).
+    Lazy,
+    Key(&'static VaultKey),
+}
+
 pub struct Secrets {
     dpapi: bool,
+    aead: AeadMode,
+}
+
+impl Clone for Secrets {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl Copy for Secrets {}
+impl PartialEq for Secrets {
+    fn eq(&self, o: &Self) -> bool {
+        self.dpapi == o.dpapi && self.aead == o.aead
+    }
+}
+impl Eq for Secrets {}
+
+/// Never prints key material.
+impl fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Secrets")
+            .field("dpapi", &self.dpapi)
+            .field("aead", &!matches!(self.aead, AeadMode::Off))
+            .finish()
+    }
 }
 
 impl Secrets {
+    /// Linux/macOS sealer with an explicit key. The key is leaked on purpose: one per process,
+    /// keeps `Secrets` `Copy`.
+    pub fn with_key(key: VaultKey) -> Self {
+        Self {
+            dpapi: false,
+            aead: AeadMode::Key(Box::leak(Box::new(key))),
+        }
+    }
+
+    fn key(&self) -> Option<&'static VaultKey> {
+        match self.aead {
+            AeadMode::Off => None,
+            AeadMode::Lazy => aead::default_key(),
+            AeadMode::Key(k) => Some(k),
+        }
+    }
+
     /// `force_plaintext = true` is the `NET_WATCH_SECRETS_PLAINTEXT` switch.
     /// Non-Windows always uses the plaintext scheme (aisecrets.py:208-209).
     pub fn new(force_plaintext: bool) -> Self {
         Self {
             dpapi: cfg!(windows) && !force_plaintext,
+            aead: if cfg!(any(target_os = "linux", target_os = "macos")) && !force_plaintext {
+                AeadMode::Lazy
+            } else {
+                AeadMode::Off
+            },
         }
     }
 
@@ -244,13 +322,15 @@ impl Secrets {
 
     /// aisecrets.py:258-271 — live probe: seals the constant `b"probe"`.
     pub fn available(&self) -> bool {
-        self.dpapi_protect(b"probe").is_some()
+        self.dpapi_protect(b"probe").is_some() || self.key().is_some()
     }
 
     /// aisecrets.py:274-282
     pub fn backend_name(&self) -> &'static str {
-        if self.available() {
+        if self.dpapi_protect(b"probe").is_some() {
             BACKEND_DPAPI
+        } else if let Some(k) = self.key() {
+            k.backend()
         } else {
             BACKEND_PLAINTEXT
         }
@@ -275,7 +355,10 @@ impl Secrets {
     pub fn protect(&self, data: &[u8]) -> Vec<u8> {
         match self.dpapi_protect(data) {
             Some(sealed) => wrap(SCHEME_DPAPI_USER, &sealed),
-            None => wrap(SCHEME_PLAINTEXT, data),
+            None => match self.key().and_then(|k| k.seal(data)) {
+                Some(sealed) => wrap(SCHEME_AEAD, &sealed),
+                None => wrap(SCHEME_PLAINTEXT, data),
+            },
         }
     }
 
@@ -286,6 +369,7 @@ impl Secrets {
             Header::Legacy => Some(blob.to_vec()),
             Header::Scheme(SCHEME_PLAINTEXT, p) => Some(p.to_vec()),
             Header::Scheme(SCHEME_DPAPI_USER, p) => self.dpapi_unprotect(p),
+            Header::Scheme(SCHEME_AEAD, p) => self.key()?.open(p),
             _ => None,
         }
     }
@@ -372,12 +456,18 @@ impl Secrets {
 
     /// aisecrets.py:592-607
     pub fn describe(&self) -> Describe {
-        let ok = self.available();
+        let backend = self.backend_name();
+        let (encrypted, note) = match backend {
+            BACKEND_DPAPI => (true, NOTE_DPAPI),
+            BACKEND_AEAD_KEYSTORE => (true, NOTE_AEAD_KEYSTORE),
+            BACKEND_AEAD_KEYFILE => (true, NOTE_AEAD_KEYFILE),
+            _ => (false, NOTE_PLAINTEXT),
+        };
         Describe {
-            backend: if ok { BACKEND_DPAPI } else { BACKEND_PLAINTEXT },
-            encrypted: ok,
+            backend,
+            encrypted,
             format_version: FORMAT_VERSION,
-            note: if ok { NOTE_DPAPI } else { NOTE_PLAINTEXT },
+            note,
         }
     }
 }

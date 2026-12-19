@@ -1,4 +1,4 @@
-//! MiniBar preview: `cargo run -p nw-screen-mini --example preview --
+//! MiniBar preview: `cargo run -p nw-screen-mini --example preview_mini --
 //! [--scenario <name>] [--edge top|bottom|left|right] [--shot <png>]`.
 //! Renders `mini_bar` at the fixture's zoom (`set_zoom(s.scale)`). FAKE data
 //! only (nw-ui-state fixtures).

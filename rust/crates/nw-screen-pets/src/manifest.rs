@@ -91,10 +91,22 @@ pub fn title_case(s: &str) -> String {
         .join(" ")
 }
 
+/// Drop a trailing `_<N>fps` (custom pets use their own fps, `_8fps` in the built-ins).
+fn strip_fps(stem: &str) -> &str {
+    if let Some((head, tail)) = stem.rsplit_once('_')
+        && let Some(n) = tail.strip_suffix("fps")
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+    {
+        return head;
+    }
+    stem
+}
+
 /// `<colour>_<action>_8fps.gif` / `<action>.gif` -> (colour, action).
 pub fn parse_clip(file: &str) -> Option<(String, &'static str)> {
     let stem = file.strip_suffix(".gif")?;
-    let stem = stem.strip_suffix("_8fps").unwrap_or(stem);
+    let stem = strip_fps(stem);
     ACTIONS.iter().find_map(|&a| {
         if stem == a {
             Some(("default".to_string(), a))
@@ -138,7 +150,11 @@ pub fn build_manifest(root: &Path) -> Vec<SpeciesInfo> {
         .collect()
 }
 
-fn species(root: &Path, id: &str, metrics: &serde_json::Map<String, Value>) -> Option<SpeciesInfo> {
+pub(crate) fn species(
+    root: &Path,
+    id: &str,
+    metrics: &serde_json::Map<String, Value>,
+) -> Option<SpeciesInfo> {
     let mut files: Vec<String> = std::fs::read_dir(root.join(id))
         .ok()?
         .flatten()
@@ -212,6 +228,40 @@ fn species(root: &Path, id: &str, metrics: &serde_json::Map<String, Value>) -> O
     })
 }
 
+/// Species of the user dirs (`<app_data_dir>/pets/*`, `<app_data_dir>/shimeji/*`):
+/// same layout as the built-ins, but every clip/icon path is ABSOLUTE
+/// (`PathBuf::join` of an absolute path replaces the assets root), so the
+/// runtime needs no second root. Dirs without clips are skipped.
+pub fn build_user_manifest(root: &Path) -> Vec<SpeciesInfo> {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    dirs.sort();
+    let none = serde_json::Map::new();
+    let prefix = format!(
+        "{}/",
+        root.to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+    );
+    dirs.iter()
+        .filter_map(|id| species(root, id, &none))
+        .map(|mut sp| {
+            for v in &mut sp.variants {
+                for c in &mut v.variant.clips {
+                    c.1 = format!("{prefix}{}", c.1);
+                }
+                v.icon = v.icon.take().map(|i| format!("{prefix}{i}"));
+            }
+            sp
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +276,10 @@ mod tests {
         assert_eq!(
             parse_clip("paint_beige_walk_8fps.gif"),
             Some(("paint_beige".into(), "walk"))
+        );
+        assert_eq!(
+            parse_clip("blue_walk_12fps.gif"),
+            Some(("blue".into(), "walk"))
         );
         assert_eq!(parse_clip("icon.png"), None);
         assert_eq!(title_case("gray_jimothy"), "Gray Jimothy");

@@ -18,6 +18,19 @@ pub fn autostart_command(exe: &Path) -> String {
     format!("\"{}\"", exe.display())
 }
 
+/// The command stored for this OS: Windows `"exe"`; Linux/macOS `exe --hidden`
+/// (quoted when the path needs it) so a login start stays in the tray.
+fn command_for(exe: &Path) -> String {
+    #[cfg(unix)]
+    {
+        format!("{} --hidden", sys::quote_arg(&exe.to_string_lossy()))
+    }
+    #[cfg(not(unix))]
+    {
+        autostart_command(exe)
+    }
+}
+
 /// What [`RunEntry::repoint`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Repoint {
@@ -90,7 +103,7 @@ impl RunEntry {
     /// [`RunEntry::repoint`] with this process's own exe.
     pub fn repoint_self(&self) -> Repoint {
         match std::env::current_exe() {
-            Ok(exe) => self.repoint(&autostart_command(&exe)),
+            Ok(exe) => self.repoint(&command_for(&exe)),
             Err(_) => Repoint::Failed,
         }
     }
@@ -121,7 +134,162 @@ mod sys {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+mod sys {
+    //! Linux: `~/.config/autostart/net-watch.desktop` (`Exec=<exe> --hidden`).
+    //! macOS: `~/Library/LaunchAgents/com.shawnbhs.netwatch.plist` (`RunAtLoad`).
+    //! The registry key/value arguments of the Windows API are ignored here:
+    //! the entry is one file. Paths come from `HOME` / `XDG_CONFIG_HOME`.
+    use std::path::{Path, PathBuf};
+
+    pub const DESKTOP_FILE: &str = "net-watch.desktop";
+    pub const PLIST_FILE: &str = "com.shawnbhs.netwatch.plist";
+    pub const PLIST_LABEL: &str = "com.shawnbhs.netwatch";
+
+    fn home() -> Option<PathBuf> {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    }
+
+    fn entry_path() -> Option<PathBuf> {
+        if cfg!(target_os = "macos") {
+            return Some(home()?.join("Library/LaunchAgents").join(PLIST_FILE));
+        }
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| home().map(|h| h.join(".config")))?;
+        Some(base.join("autostart").join(DESKTOP_FILE))
+    }
+
+    /// Quote one argument for an `Exec=` / command string when needed.
+    pub fn quote_arg(a: &str) -> String {
+        if a.is_empty() || a.contains([' ', '\t', '"', '\\', '\'']) {
+            format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\""))
+        } else {
+            a.to_string()
+        }
+    }
+
+    /// Inverse of [`quote_arg`] over a whole command string.
+    pub fn split_cmd(cmd: &str) -> Vec<String> {
+        let (mut out, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+        let mut it = cmd.chars();
+        while let Some(c) = it.next() {
+            match c {
+                '"' => {
+                    quoted = !quoted;
+                    any = true;
+                }
+                '\\' if quoted => {
+                    if let Some(n) = it.next() {
+                        cur.push(n);
+                    }
+                }
+                c if c.is_whitespace() && !quoted => {
+                    if any {
+                        out.push(std::mem::take(&mut cur));
+                        any = false;
+                    }
+                }
+                c => {
+                    cur.push(c);
+                    any = true;
+                }
+            }
+        }
+        if any {
+            out.push(cur);
+        }
+        out
+    }
+
+    fn xml_esc(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+    fn xml_unesc(s: &str) -> String {
+        s.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+    }
+
+    pub fn render_desktop(cmd: &str) -> String {
+        // Exec= escapes: `%` must be doubled (field codes).
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Net Watch\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            cmd.replace('%', "%%")
+        )
+    }
+
+    pub fn parse_desktop(text: &str) -> Option<String> {
+        text.lines()
+            .find_map(|l| l.strip_prefix("Exec="))
+            .map(|v| v.replace("%%", "%"))
+    }
+
+    pub fn render_plist(cmd: &str) -> String {
+        let args: String = split_cmd(cmd)
+            .iter()
+            .map(|a| format!("\t\t<string>{}</string>\n", xml_esc(a)))
+            .collect();
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>{PLIST_LABEL}</string>\n\t<key>ProgramArguments</key>\n\t<array>\n{args}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n</dict>\n</plist>\n"
+        )
+    }
+
+    pub fn parse_plist(text: &str) -> Option<String> {
+        let start = text.find("<key>ProgramArguments</key>")?;
+        let body = &text[start..];
+        let body = &body[..body.find("</array>")?];
+        let args: Vec<String> = body
+            .split("<string>")
+            .skip(1)
+            .filter_map(|p| p.split("</string>").next())
+            .map(|a| quote_arg(&xml_unesc(a)))
+            .collect();
+        (!args.is_empty()).then(|| args.join(" "))
+    }
+
+    pub fn get_at(path: &Path) -> Option<String> {
+        let text = std::fs::read_to_string(path).ok()?;
+        if cfg!(target_os = "macos") {
+            parse_plist(&text)
+        } else {
+            parse_desktop(&text)
+        }
+    }
+    pub fn set_at(path: &Path, cmd: &str) -> bool {
+        let text = if cfg!(target_os = "macos") {
+            render_plist(cmd)
+        } else {
+            render_desktop(cmd)
+        };
+        if let Some(dir) = path.parent()
+            && std::fs::create_dir_all(dir).is_err()
+        {
+            return false;
+        }
+        nw_core::atomic_write(path, text.as_bytes()).is_ok()
+    }
+    pub fn remove_at(path: &Path) -> bool {
+        std::fs::remove_file(path).is_ok()
+    }
+
+    pub fn get(_: &str, _: &str) -> Option<String> {
+        get_at(&entry_path()?)
+    }
+    pub fn set(_: &str, _: &str, cmd: &str) -> bool {
+        entry_path().is_some_and(|p| set_at(&p, cmd))
+    }
+    pub fn remove(_: &str, _: &str) -> bool {
+        entry_path().is_some_and(|p| remove_at(&p))
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 mod sys {
     pub fn get(_: &str, _: &str) -> Option<String> {
         None
@@ -167,6 +335,36 @@ mod tests {
 
     /// Real registry, but only under a scratch HKCU subkey this test creates
     /// and deletes. The Run key itself is only ever read.
+    #[cfg(unix)]
+    #[test]
+    fn unix_entry_roundtrip_in_temp_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("autostart").join("x");
+        let cmd = command_for(Path::new("/opt/Net Watch/net-watch"));
+        assert_eq!(cmd, "\"/opt/Net Watch/net-watch\" --hidden");
+        assert_eq!(sys::get_at(&p), None);
+        assert!(sys::set_at(&p, &cmd));
+        assert_eq!(sys::get_at(&p).as_deref(), Some(cmd.as_str()));
+        assert!(sys::remove_at(&p));
+        assert!(!sys::remove_at(&p));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_formats() {
+        let cmd = "\"/a b/nw\" --hidden";
+        let d = sys::render_desktop(cmd);
+        assert!(d.contains("Exec=\"/a b/nw\" --hidden\n"));
+        assert_eq!(sys::parse_desktop(&d).as_deref(), Some(cmd));
+        let p = sys::render_plist(cmd);
+        assert!(p.contains("<key>RunAtLoad</key>\n\t<true/>"));
+        assert!(p.contains("<string>/a b/nw</string>"));
+        assert!(p.contains("<string>--hidden</string>"));
+        assert!(p.contains("com.shawnbhs.netwatch"));
+        assert_eq!(sys::parse_plist(&p).as_deref(), Some(cmd));
+        assert_eq!(sys::split_cmd(cmd), ["/a b/nw", "--hidden"]);
+    }
+
     #[cfg(windows)]
     #[test]
     fn registry_roundtrip_in_scratch_key() {

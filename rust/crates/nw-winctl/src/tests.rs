@@ -210,7 +210,12 @@ mod win32 {
             )
             .expect("CreateWindowExW");
             let h = h.0 as Hwnd;
-            assert!(!reassert_topmost(h), "silent no-op is reported, not hidden");
+            // Whether Windows honours HWND_TOPMOST on a thread's first, never-shown
+            // window varies by build/session, so the contract under test is only
+            // that the return value matches the real WS_EX_TOPMOST bit.
+            let ok = reassert_topmost(h);
+            let real = styles(alive(h).expect("alive")).1.contains(WS_EX_TOPMOST);
+            assert_eq!(ok, real, "result mirrors the real topmost bit");
             crate::sys::destroy(h);
         })
         .join()

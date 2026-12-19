@@ -7,9 +7,11 @@
 //! Every UI event is an `Action::Pets(op)`; the op vocabulary is documented on
 //! [`PetsRuntime::apply`].
 
+pub mod maker;
 pub mod manifest;
 pub mod sprite;
 mod view;
+mod view_packs;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,7 +23,8 @@ use nw_pets_engine::{
 };
 use serde_json::{Map, Value, json};
 
-pub use manifest::{SpeciesInfo, VariantInfo, build_manifest};
+pub use maker::{FrameRange, InstalledPack, MakerDraft, PackKind, PetsRequest};
+pub use manifest::{SpeciesInfo, VariantInfo, build_manifest, build_user_manifest};
 pub use sprite::{Sprite, frame_at};
 pub use view::{card_pets_layer, overlay_view, pets_card, pets_settings};
 
@@ -83,6 +86,14 @@ pub struct PetsRuntime {
     /// Virtual-desktop origin of the overlay window (min display x/y).
     origin: (f64, f64),
     card_size_set: bool,
+    /// `<app_data_dir>/pets` and `<app_data_dir>/shimeji` (None = not wired).
+    user_dirs: Option<(PathBuf, PathBuf)>,
+    /// Installed custom / shimeji packs (listed with Remove).
+    pub packs: Vec<InstalledPack>,
+    /// "Make your own" sheet open + its draft.
+    pub maker_open: bool,
+    pub maker: MakerDraft,
+    requests: Vec<PetsRequest>,
 }
 
 fn now_epoch_ms() -> u64 {
@@ -145,9 +156,56 @@ impl PetsRuntime {
             displays: Vec::new(),
             origin: (0.0, 0.0),
             card_size_set: false,
+            user_dirs: None,
+            packs: Vec::new(),
+            maker_open: false,
+            maker: MakerDraft::default(),
+            requests: Vec::new(),
         };
         rt.sync();
         rt
+    }
+
+    /// Wire the user pet dirs (`<app_data_dir>/pets`, `<app_data_dir>/shimeji`)
+    /// and scan them: their species join the picker next to the built-ins.
+    /// Call again (or [`Self::refresh_packs`]) after an install/remove.
+    pub fn set_user_dirs(&mut self, pets: &Path, shimeji: &Path) {
+        self.user_dirs = Some((pets.to_path_buf(), shimeji.to_path_buf()));
+        self.refresh_packs();
+    }
+
+    /// Rescan built-ins + user dirs; `packs` and `manifest` are rebuilt.
+    pub fn refresh_packs(&mut self) {
+        let mut manifest = build_manifest(&self.assets_dir);
+        self.packs.clear();
+        if let Some((pets, shimeji)) = self.user_dirs.clone() {
+            for (dir, kind) in [(pets, PackKind::Custom), (shimeji, PackKind::Shimeji)] {
+                for sp in build_user_manifest(&dir) {
+                    if manifest.iter().any(|m| m.id == sp.id) {
+                        continue;
+                    }
+                    let icon = sp
+                        .variants
+                        .first()
+                        .and_then(|v| v.icon.as_deref())
+                        .map(PathBuf::from);
+                    self.packs.push(InstalledPack {
+                        name: sp.id.clone(),
+                        kind,
+                        icon_path: icon,
+                    });
+                    manifest.push(sp);
+                }
+            }
+        }
+        self.manifest = manifest;
+        self.sprites.clear();
+        self.sync();
+    }
+
+    /// Requests the app must carry out (install / create / remove), drained.
+    pub fn take_requests(&mut self) -> Vec<PetsRequest> {
+        std::mem::take(&mut self.requests)
     }
 
     pub fn assets_dir(&self) -> &Path {
@@ -243,6 +301,9 @@ impl PetsRuntime {
                 let ds = self.displays.clone();
                 self.set_displays(ds);
             }
+            o if o.starts_with("maker") || o == "install_pack" || o == "pack_remove" => {
+                return self.apply_maker(o, op);
+            }
             "ui" => return self.apply_ui(op),
             "key" => return self.apply_key(op),
             "pointer" => return self.apply_pointer(op),
@@ -250,6 +311,88 @@ impl PetsRuntime {
         }
         self.save();
         self.sync();
+        true
+    }
+
+    fn apply_maker(&mut self, o: &str, op: &Value) -> bool {
+        let paths = || -> Vec<PathBuf> {
+            op.get("paths")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(PathBuf::from)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let u = |k: &str| op.get(k).and_then(Value::as_u64).map(|v| v as usize);
+        let st = |k: &str| op.get(k).and_then(Value::as_str);
+        match o {
+            "install_pack" => {
+                let p = paths();
+                self.requests.push(PetsRequest::InstallPack(p));
+            }
+            "pack_remove" => {
+                let kind = if st("kind") == Some("shimeji") {
+                    PackKind::Shimeji
+                } else {
+                    PackKind::Custom
+                };
+                let Some(name) = st("name") else { return false };
+                self.requests.push(PetsRequest::RemovePack {
+                    name: name.to_string(),
+                    kind,
+                });
+            }
+            "maker_open" => {
+                let open = op.get("open").and_then(Value::as_bool).unwrap_or(true);
+                if open == self.maker_open {
+                    return false;
+                }
+                self.maker_open = open;
+            }
+            "maker_reset" => self.maker = MakerDraft::default(),
+            "maker_frames" => {
+                if self.maker.add_frames(&paths()) == 0 {
+                    return false;
+                }
+            }
+            "maker_frame_rm" => match u("i") {
+                Some(i) => self.maker.remove_frame(i),
+                None => return false,
+            },
+            "maker_fps" => match u("v") {
+                Some(v) => {
+                    self.maker.fps = (v as u32).clamp(maker::FPS_MIN, maker::FPS_MAX);
+                }
+                None => return false,
+            },
+            "maker_size" => match u("v") {
+                Some(v) => {
+                    self.maker.size = (v as u32).clamp(maker::SIZE_MIN, maker::SIZE_MAX);
+                }
+                None => return false,
+            },
+            "maker_range" => match u("i") {
+                Some(i) => self.maker.set_range(i, st("action"), u("start"), u("end")),
+                None => return false,
+            },
+            "maker_range_add" => self.maker.add_range(),
+            "maker_range_rm" => match u("i") {
+                Some(i) => self.maker.remove_range(i),
+                None => return false,
+            },
+            "maker_create" => {
+                if self.maker.problem().is_some() {
+                    return false;
+                }
+                let d = std::mem::take(&mut self.maker);
+                self.requests.push(PetsRequest::CreatePet(d));
+                self.maker_open = false;
+            }
+            _ => return false,
+        }
         true
     }
 
@@ -286,6 +429,15 @@ impl PetsRuntime {
     fn apply_key(&mut self, op: &Value) -> bool {
         let key = op.get("key").and_then(Value::as_str).unwrap_or_default();
         let ch = op.get("ch").and_then(Value::as_str);
+        if op.get("target").and_then(Value::as_str) == Some("maker_name") {
+            return match edit_text(&self.maker.name, key, ch, maker::NAME_MAX) {
+                Some(n) => {
+                    self.maker.name = n;
+                    true
+                }
+                None => false,
+            };
+        }
         let rename = op.get("target").and_then(Value::as_str) == Some("rename");
         if key == "enter" {
             let next = if rename {

@@ -370,3 +370,26 @@ fn feed_url_points_at_latest_release() {
         "https://github.com/shawnbhs/net-watch-widget/releases/latest/download/"
     );
 }
+
+#[test]
+fn github_only_and_channel() {
+    assert!(["win", "linux", "osx"].contains(&CHANNEL));
+    for u in [
+        feed_url(),
+        DOWNLOAD_PAGE_URL.to_string(),
+        REPO_URL.to_string(),
+    ] {
+        assert!(
+            u.starts_with("https://github.com/shawnbhs/net-watch-widget"),
+            "{u}"
+        );
+    }
+    let v = View {
+        state: UpdaterState::Idle,
+        note: None,
+    };
+    assert_eq!(
+        v.download_page_url(),
+        "https://github.com/shawnbhs/net-watch-widget/releases/latest"
+    );
+}

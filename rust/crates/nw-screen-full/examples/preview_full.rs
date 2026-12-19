@@ -1,4 +1,4 @@
-//! Full-mode screen preview: `cargo run -p nw-screen-full --example preview --
+//! Full-mode screen preview: `cargo run -p nw-screen-full --example preview_full --
 //! [--scenario <name>] [--shot <png>]`. Renders `net_cards` + `checks_card` in
 //! the 372-design-px column (`w-[372px] px-1 py-2`, App.jsx:654) at the
 //! fixture's zoom (`set_zoom(s.scale)`). FAKE data only (nw-ui-state fixtures).

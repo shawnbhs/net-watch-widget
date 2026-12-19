@@ -65,7 +65,11 @@ fn main() {
                 if !shot_done && start.elapsed() > Duration::from_secs(2) {
                     shot_done = true;
                     if let Some(png) = &shot {
-                        let line = match nw_ui_kit::shot::capture(overlay::OVERLAY_TITLE, png) {
+                        #[cfg(windows)]
+                        let res = nw_ui_kit::shot::capture(overlay::OVERLAY_TITLE, png);
+                        #[cfg(not(windows))]
+                        let res: Result<(u32, u32), String> = Err("windows only".into());
+                        let line = match res {
                             Ok((w, h)) => format!("ok {w}x{h}\n"),
                             Err(e) => format!("shot-failed {e}\n"),
                         };

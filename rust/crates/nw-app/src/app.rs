@@ -26,7 +26,7 @@ use nw_ui_kit::widgets::card_rects;
 use nw_ui_kit::{Theme, set_zoom};
 use nw_ui_state::{Action, Cx, Mode, Sheet, UiState, fixtures};
 use nw_winctl::{DisplayWatch, Hwnd, PanePool};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::HasWindowHandle;
 use serde_json::{Value, json};
 
 use crate::cli::Run;
@@ -133,10 +133,7 @@ fn set_rects_later(hwnd: Hwnd, rects: Vec<Rect>, cx: &mut Context<AppView>) {
 }
 
 fn hwnd_of(window: &Window) -> Option<Hwnd> {
-    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
-        _ => None,
-    }
+    crate::overlay::hwnd_from_raw(HasWindowHandle::window_handle(window).ok()?.as_raw())
 }
 
 impl AppView {

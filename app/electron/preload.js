@@ -217,4 +217,18 @@ contextBridge.exposeInMainWorld('nw', {
   billingOpen(id) { ipcRenderer.send('cmd', { cmd: 'billing_open', id: String(id ?? '') }) },
   billingCollect(id) { ipcRenderer.send('cmd', { cmd: 'billing_collect', id: String(id ?? '') }) },
   billingForget(id) { ipcRenderer.send('cmd', { cmd: 'billing_forget', id: String(id ?? '') }) },
+  /** Rust migration: main asks for the localStorage export; the page answers with rustExport. */
+  onRustExportRequest(fn) {
+    const handler = () => fn()
+    ipcRenderer.on('rust-export-request', handler)
+    return () => ipcRenderer.off('rust-export-request', handler)
+  },
+  rustExport(miniAi, pets) {
+    ipcRenderer.send('rust-export', {
+      miniAi: typeof miniAi === 'string' ? miniAi : null,
+      pets: typeof pets === 'string' ? pets : null,
+    })
+  },
+  /** Install click only: main downloads the Rust installer, runs it and quits. */
+  rustInstall() { ipcRenderer.send('rust-install') },
 })

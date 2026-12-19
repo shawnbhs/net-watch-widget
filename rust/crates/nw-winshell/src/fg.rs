@@ -38,6 +38,7 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// sidecar.py:2628 — re-emit at least every 2 s even when nothing changed.
 pub const HEARTBEAT: Duration = Duration::from_secs(2);
 /// sidecar.py:2581 — class-name buffer length.
+#[cfg_attr(not(windows), allow(dead_code))]
 const CLASS_BUF: usize = 128;
 
 pub fn is_shell_class(cls: &str) -> bool {
@@ -322,7 +323,7 @@ mod sys {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl FgSource for Win32Fg {
     fn foreground(&self) -> isize {
         0
@@ -350,6 +351,45 @@ impl FgSource for Win32Fg {
     }
     fn has_caption(&self, _: isize) -> bool {
         false
+    }
+    fn quns(&self) -> Option<i32> {
+        None
+    }
+}
+
+/// Linux: X11 `_NET_ACTIVE_WINDOW` + `_NET_WM_STATE_FULLSCREEN` via x11rb
+/// (see `fg_x11`). No X server (Wayland-only, headless) → every call
+/// soft-fails to "not full screen". macOS: inert stub above (a cheap
+/// CGWindowList probe is deferred; the stub always reports "not full").
+#[cfg(target_os = "linux")]
+impl FgSource for Win32Fg {
+    fn foreground(&self) -> isize {
+        crate::fg_x11::foreground()
+    }
+    fn class_name(&self, h: isize) -> String {
+        crate::fg_x11::class_name(h)
+    }
+    fn window_pid(&self, h: isize) -> u32 {
+        crate::fg_x11::window_pid(h)
+    }
+    fn is_visible(&self, h: isize) -> bool {
+        crate::fg_x11::is_visible(h)
+    }
+    fn monitor_of(&self, h: isize) -> isize {
+        crate::fg_x11::monitor_of(h)
+    }
+    fn monitor_rect(&self, mon: isize) -> Option<Rect> {
+        crate::fg_x11::monitor_rect(mon)
+    }
+    fn window_rect(&self, h: isize) -> Option<Rect> {
+        crate::fg_x11::window_rect(h)
+    }
+    fn is_zoomed(&self, h: isize) -> bool {
+        crate::fg_x11::is_maximized(h)
+    }
+    fn has_caption(&self, h: isize) -> bool {
+        // Decorated unless the WM was told to make it full screen.
+        !crate::fg_x11::is_fullscreen(h)
     }
     fn quns(&self) -> Option<i32> {
         None

@@ -1,4 +1,4 @@
-//! Chrome preview: `cargo run -p nw-screen-chrome --example preview --
+//! Chrome preview: `cargo run -p nw-screen-chrome --example preview_chrome --
 //! [--scenario <name>] [--shot <png>]`. Renders `shell([title placeholder,
 //! body placeholder, (update prompt), footer])` for one FAKE fixture.
 

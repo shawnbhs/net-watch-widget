@@ -1,4 +1,4 @@
-//! Accounts screen preview: `cargo run -p nw-screen-accounts --example preview --
+//! Accounts screen preview: `cargo run -p nw-screen-accounts --example preview_accounts --
 //! [--scenario <name>] [--shot <png>]`. Renders `accounts()` in the 372-design-px
 //! column at the fixture's zoom. FAKE data only (nw-ui-state fixtures).
 

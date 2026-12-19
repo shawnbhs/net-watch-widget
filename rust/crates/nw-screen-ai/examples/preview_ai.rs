@@ -1,4 +1,4 @@
-//! AI screen preview: `cargo run -p nw-screen-ai --example preview --
+//! AI screen preview: `cargo run -p nw-screen-ai --example preview_ai --
 //! [--scenario <name>] [--part card|accounts|picker] [--shot <png>]`.
 //! `card` = legacy rows (accounts_body = None), `accounts` = the accounts path
 //! with a placeholder body, `picker` = the `+` sheet. FAKE data only.

@@ -41,7 +41,7 @@ const MODES: [(&str, &str, &str); 2] = [
 const SIZE_HINT_WIDGET: &str = "Height on the card, in this window\u{2019}s own pixels. Pets are never drawn smaller than 16 px or larger than 512 px.";
 const SIZE_HINT_SCREEN: &str = "Roughly the real height on the glass; a desktop pet is drawn at a different pixel size on each screen so it comes out about the same real size on all of them.";
 
-fn eid(s: impl Into<String>) -> SharedString {
+pub(crate) fn eid(s: impl Into<String>) -> SharedString {
     SharedString::from(s.into())
 }
 
@@ -55,7 +55,7 @@ fn surface(s: &UiState) -> Surface {
     }
 }
 
-fn text(t: &Theme, px: f32, c: Rgba, s: impl Into<SharedString>) -> AnyElement {
+pub(crate) fn text(t: &Theme, px: f32, c: Rgba, s: impl Into<SharedString>) -> AnyElement {
     div()
         .text_size(sx(px))
         .text_color(c)
@@ -105,7 +105,7 @@ pub fn pet_readout(factor: f64, size: f64, scale: f64, screen: bool) -> String {
 
 // ---- small controls ----------------------------------------------------------
 
-fn act(cx: &Cx, v: Value) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+pub(crate) fn act(cx: &Cx, v: Value) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     cx.on(Action::Pets(v))
 }
 
@@ -150,7 +150,12 @@ fn mode_switch(
     row.into_any_element()
 }
 
-fn button(id: String, label: &str, primary: bool, t: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn button(
+    id: String,
+    label: &str,
+    primary: bool,
+    t: &Theme,
+) -> gpui::Stateful<gpui::Div> {
     let hover = white(0.2);
     let b = div()
         .id(eid(id))
@@ -178,7 +183,7 @@ fn button(id: String, label: &str, primary: bool, t: &Theme) -> gpui::Stateful<g
     }
 }
 
-fn link(id: String, label: &str, t: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn link(id: String, label: &str, t: &Theme) -> gpui::Stateful<gpui::Div> {
     let c = t.accent;
     div()
         .id(eid(id))
@@ -190,7 +195,7 @@ fn link(id: String, label: &str, t: &Theme) -> gpui::Stateful<gpui::Div> {
         .child(label.to_string())
 }
 
-fn step_btn(id: String, label: &'static str, t: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn step_btn(id: String, label: &'static str, t: &Theme) -> gpui::Stateful<gpui::Div> {
     let hover = white(0.2);
     div()
         .id(eid(id))
@@ -212,7 +217,7 @@ fn step_btn(id: String, label: &'static str, t: &Theme) -> gpui::Stateful<gpui::
 
 /// `Slider` as a stepper: `LABEL   - value +`. `mk` builds the op for a value.
 #[allow(clippy::too_many_arguments)]
-fn stepper(
+pub(crate) fn stepper(
     id: &str,
     label: &str,
     shown: String,
@@ -300,7 +305,7 @@ struct Field {
 
 /// Focusable single-line text field; keys go to `Action::Pets({op: key})`.
 #[allow(clippy::too_many_arguments)]
-fn text_field(
+pub(crate) fn text_field(
     id: String,
     value: &str,
     placeholder: &str,
@@ -835,6 +840,7 @@ fn body(
             out.extend(picker(rt, cx, window, app, t));
         }
     }
+    out.extend(crate::view_packs::packs_ui(rt, cx, window, app, t));
     if rt.store.state.pets.is_empty() {
         out.push(
             div()

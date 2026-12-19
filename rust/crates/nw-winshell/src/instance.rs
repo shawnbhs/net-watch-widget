@@ -166,7 +166,135 @@ mod sys {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+mod sys {
+    //! Lock file + `flock(LOCK_EX|LOCK_NB)` in `XDG_RUNTIME_DIR` (else the
+    //! temp dir); a unix socket next to it carries the "show" signal. The
+    //! guard's `mutex` is the lock fd and `event` the listener fd, so the
+    //! shared `InstanceGuard`/`ShowWaiter` code is unchanged. The kernel
+    //! drops the flock when the process dies, so a crash never wedges it.
+    use std::io::Write;
+    use std::os::fd::IntoRawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    #[cfg(test)]
+    thread_local! {
+        pub static DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+
+    fn dir() -> PathBuf {
+        #[cfg(test)]
+        if let Some(d) = DIR.with(|d| d.borrow().clone()) {
+            return d;
+        }
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .unwrap_or_else(std::env::temp_dir)
+    }
+
+    fn stem(name: &str) -> String {
+        let s: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        format!("net-watch-{}", s.trim_matches('_'))
+    }
+
+    fn sock_path(name: &str) -> PathBuf {
+        dir().join(format!("{}.sock", stem(name)))
+    }
+
+    /// `(fd, already_held_elsewhere)`; `None` = could not lock (fail open).
+    pub fn create_mutex(name: &str) -> Option<(isize, bool)> {
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir().join(format!("{}.lock", stem(name))))
+            .ok()?;
+        let fd = f.into_raw_fd();
+        // SAFETY: `fd` is a live descriptor we own.
+        let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            return Some((fd as isize, false));
+        }
+        let busy = std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK);
+        close(fd as isize);
+        busy.then_some((-1, true))
+    }
+
+    /// Bind the show socket (we hold the lock, so a leftover file is stale).
+    pub fn create_event(name: &str) -> isize {
+        let p = sock_path(name);
+        let _ = std::fs::remove_file(&p);
+        match UnixListener::bind(&p).and_then(|l| l.set_nonblocking(true).map(|()| l)) {
+            Ok(l) => l.into_raw_fd() as isize,
+            Err(e) => {
+                log::debug!("show socket unavailable: {e}");
+                0
+            }
+        }
+    }
+
+    pub fn signal(name: &str) -> bool {
+        UnixStream::connect(sock_path(name))
+            .and_then(|mut s| s.write_all(b"show\n"))
+            .is_ok()
+    }
+
+    pub fn dup(v: isize) -> Option<isize> {
+        if v <= 0 {
+            return None;
+        }
+        // SAFETY: duplicating a descriptor this process owns.
+        let n = unsafe { libc::fcntl(v as i32, libc::F_DUPFD_CLOEXEC, 0) };
+        (n >= 0).then_some(n as isize)
+    }
+
+    pub fn wait(v: isize, timeout: Option<Duration>) -> bool {
+        if v <= 0 {
+            if let Some(t) = timeout {
+                std::thread::sleep(t);
+            }
+            return false;
+        }
+        let ms = timeout.map_or(-1, |t| i32::try_from(t.as_millis()).unwrap_or(i32::MAX));
+        let mut p = libc::pollfd {
+            fd: v as i32,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd that lives across the call.
+        let rc = unsafe { libc::poll(&mut p, 1, ms) };
+        if rc <= 0 || p.revents & libc::POLLIN == 0 {
+            return false;
+        }
+        // Drain every pending connection (non-blocking listener).
+        let mut got = false;
+        loop {
+            // SAFETY: accept on our listener fd; null addr out-params are allowed.
+            let c = unsafe { libc::accept(v as i32, std::ptr::null_mut(), std::ptr::null_mut()) };
+            if c < 0 {
+                break;
+            }
+            got = true;
+            close(c as isize);
+        }
+        got
+    }
+
+    pub fn close(v: isize) {
+        if v > 0 {
+            // SAFETY: each descriptor is closed exactly once, by its owner.
+            unsafe { libc::close(v as i32) };
+        }
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 mod sys {
     use std::time::Duration;
     pub fn create_mutex(_: &str) -> Option<(isize, bool)> {
@@ -199,6 +327,27 @@ mod tests {
     fn names() {
         assert_eq!(MUTEX_NAME, "Local\\NetWatchWidget_RS");
         assert_eq!(show_event_name(MUTEX_NAME), "Local\\NetWatchWidget_RS_show");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_second_instance_signals_first() {
+        let d = tempfile::tempdir().unwrap();
+        sys::DIR.with(|c| *c.borrow_mut() = Some(d.path().to_path_buf()));
+        let name = "Local\\NetWatchWidget_RS_test";
+        assert!(!signal_show(name), "no listener yet");
+        let Instance::First(guard) = acquire(name) else {
+            panic!("first acquire must win")
+        };
+        assert!(matches!(acquire(name), Instance::Second));
+        let w = guard.waiter().expect("waiter");
+        assert!(!w.wait(Some(Duration::from_millis(10))));
+        assert!(signal_show(name));
+        assert!(w.wait(Some(Duration::from_secs(5))), "first woke up");
+        drop(w);
+        drop(guard);
+        assert!(!signal_show(name), "stale socket refuses");
+        assert!(matches!(acquire(name), Instance::First(_)));
     }
 
     /// Uses a per-test unique name, never the real lock.

@@ -1114,3 +1114,27 @@ fn marker_used_when_vault_write_fails() {
     assert!(r.vault.mark_migrated());
     assert!(r.vault.marker_path().exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_writes_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("sub").join("accounts.json");
+    PlainStore.write(&p, b"{}", false).unwrap();
+    assert_eq!(
+        fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    // overwrite with a loose stale temp present: result still 0600
+    let mut t = p.as_os_str().to_owned();
+    t.push(".tmp");
+    fs::write(&t, b"x").unwrap();
+    fs::set_permissions(&t, fs::Permissions::from_mode(0o644)).unwrap();
+    PlainStore.write(&p, b"{\"a\":1}", false).unwrap();
+    assert_eq!(
+        fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(fs::read(&p).unwrap(), b"{\"a\":1}");
+}

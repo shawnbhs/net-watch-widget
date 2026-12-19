@@ -964,12 +964,15 @@ fn w_rl_file_expanduser_and_vars() {
     ]));
     p.record_blocked("claude:v", "claude", None);
     assert!(sub.join("var_rl.json").is_file());
-    let p = fx.bare(fx.cfg(&[
-        ("NW_RL_TEST_DIR", &s),
-        ("AI_RL_FILE", "%NW_RL_TEST_DIR%\\pct_rl.json"),
-    ]));
-    p.record_blocked("claude:p", "claude", None);
-    assert!(sub.join("pct_rl.json").is_file());
+    // `%VAR%\` is Windows path syntax; on unix the backslash is a filename byte.
+    if cfg!(windows) {
+        let p = fx.bare(fx.cfg(&[
+            ("NW_RL_TEST_DIR", &s),
+            ("AI_RL_FILE", "%NW_RL_TEST_DIR%\\pct_rl.json"),
+        ]));
+        p.record_blocked("claude:p", "claude", None);
+        assert!(sub.join("pct_rl.json").is_file());
+    }
 }
 
 #[test]

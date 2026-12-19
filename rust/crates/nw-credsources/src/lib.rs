@@ -64,7 +64,15 @@ impl Accounts for CliPaths<'_> {
         cands.extend(homes.into_iter().map(|h| p2s(&join(h))));
         let mut seen = std::collections::HashSet::new();
         // ponytail: normcase = lowercase + `/`→`\` on every OS (Python only does it on Windows); fine for dedupe.
-        cands.retain(|p| seen.insert(p.to_lowercase().replace('/', "\\")));
+        // Linux file systems are case-sensitive: only fold case on Windows/macOS.
+        let fold = cfg!(any(windows, target_os = "macos"));
+        cands.retain(|p| {
+            seen.insert(if fold {
+                p.to_lowercase().replace('/', "\\")
+            } else {
+                p.clone()
+            })
+        });
         Some(cands)
     }
 }
@@ -101,8 +109,9 @@ pub struct SystemGh;
 impl GhCli for SystemGh {
     fn which(&self) -> Option<String> {
         let path = std::env::var_os("PATH")?;
+        let names: &[&str] = if cfg!(windows) { &["gh.exe", "gh"] } else { &["gh"] };
         std::env::split_paths(&path)
-            .flat_map(|d| ["gh.exe", "gh"].map(|n| d.join(n)))
+            .flat_map(|d| names.iter().map(move |n| d.join(n)))
             .find(|p| p.is_file())
             .map(|p| p2s(&p))
     }

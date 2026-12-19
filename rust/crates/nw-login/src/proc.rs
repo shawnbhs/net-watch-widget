@@ -46,6 +46,13 @@ impl Launcher for RealLauncher {
         }
         #[cfg(not(windows))]
         let _ = console;
+        // Unix: own session + process group, so `kill_tree` can `killpg` the
+        // whole tree (shell -> CLI -> helpers), the Job Object equivalent.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         let child = cmd.spawn()?;
         #[cfg(windows)]
         {
@@ -67,7 +74,11 @@ impl ChildProc for RealChild {
     }
     fn terminate(&mut self) -> Result<(), ()> {
         // Python `terminate()` on Windows is TerminateProcess == kill; on
-        // POSIX it is SIGTERM. std has no SIGTERM; kill the direct child.
+        // POSIX it is SIGTERM (to the group: the CLI is often a wrapper).
+        #[cfg(unix)]
+        if signal_group(self.child.id(), libc::SIGTERM) {
+            return Ok(());
+        }
         self.child.kill().map_err(|_| ())
     }
     fn kill_tree(&mut self) -> Result<(), ()> {
@@ -75,6 +86,8 @@ impl ChildProc for RealChild {
         if let Some(j) = &self.job {
             j.terminate();
         }
+        #[cfg(unix)]
+        let _ = signal_group(self.child.id(), libc::SIGKILL);
         self.child.kill().map_err(|_| ())
     }
     fn wait(&mut self, grace: f64) -> bool {
@@ -89,6 +102,58 @@ impl ChildProc for RealChild {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
+}
+
+/// Signal the child's process group (`setsid`/`process_group(0)` made the
+/// child its own leader, so pgid == pid). `false` if the group is gone.
+#[cfg(unix)]
+fn signal_group(pid: u32, sig: libc::c_int) -> bool {
+    let Ok(pgid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pgid <= 1 {
+        return false; // never signal pgid 0/1 (own group / init)
+    }
+    // SAFETY: plain syscall on a positive pgid we created; no memory involved.
+    unsafe { libc::killpg(pgid, sig) == 0 }
+}
+
+/// PATH lookup of a login CLI (`claude`, `codex`, `gh`) without a shell.
+/// Unix discovery used when no `AI_LOGIN_CMD_*` is configured.
+pub fn which_in(name: &str, path_var: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    std::env::split_paths(path_var?)
+        .map(|d| d.join(name))
+        .find(|p| is_exec(p))
+}
+
+fn is_exec(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata()
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
+
+/// Default login argv on Unix: `<cli> auth login` (claude) / `<cli> login` (codex).
+pub fn discover_login_argv(
+    provider: &str,
+    suffix: &[String],
+    path_var: Option<&std::ffi::OsStr>,
+) -> Option<Vec<String>> {
+    let exe = which_in(provider, path_var)?;
+    let mut v = vec![exe.to_string_lossy().into_owned()];
+    if suffix.is_empty() && provider == "codex" {
+        v.push("login".into());
+    } else {
+        v.extend(suffix.iter().cloned());
+    }
+    Some(v)
 }
 
 #[cfg(windows)]
@@ -160,7 +225,7 @@ pub struct RealWslPath;
 impl WslPath for RealWslPath {
     fn to_wsl(&self, root: &Path) -> Option<String> {
         if !cfg!(windows) {
-            return None;
+            return None; // unix: wsl.exe is never called
         }
         let arg = wslpath_arg(root);
         let mut cmd = Command::new("wsl.exe");
@@ -196,5 +261,39 @@ impl WslPath for RealWslPath {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn which_and_discover_use_fake_path() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("codex");
+        std::fs::write(&exe, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(d.path().join("claude"), "x").unwrap(); // not executable
+        let p = std::env::join_paths([d.path()]).unwrap();
+        assert_eq!(which_in("codex", Some(&p)), Some(exe.clone()));
+        assert_eq!(which_in("claude", Some(&p)), None);
+        let a = discover_login_argv("codex", &[], Some(&p)).unwrap();
+        assert_eq!(a[1], "login");
+        assert_eq!(discover_login_argv("claude", &[], Some(&p)), None);
+    }
+
+    #[test]
+    fn kill_tree_takes_grandchild_group() {
+        let d = tempfile::tempdir().unwrap();
+        let l = RealLauncher;
+        let argv: Vec<String> = ["/bin/sh", "-c", "sleep 30 & wait"].map(String::from).to_vec();
+        let mut c = l
+            .spawn(&argv, &BTreeMap::new(), d.path(), false)
+            .unwrap();
+        assert_eq!(c.poll(), Ok(None));
+        c.kill_tree().unwrap();
+        assert!(c.wait(5.0));
     }
 }

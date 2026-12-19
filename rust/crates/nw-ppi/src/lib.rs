@@ -539,7 +539,15 @@ pub fn native_probe() -> ProbeResult {
     {
         win::probe()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::probe()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac::probe()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Err((
             "platform",
@@ -547,6 +555,11 @@ pub fn native_probe() -> ProbeResult {
         ))
     }
 }
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod mac;
 
 #[cfg(windows)]
 mod win {

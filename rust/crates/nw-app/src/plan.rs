@@ -264,10 +264,29 @@ pub fn is_velopack_install(exe: &Path, exists: impl Fn(&Path) -> bool) -> bool {
     let Some(dir) = exe.parent() else {
         return false;
     };
-    dir.file_name().is_some_and(|n| n == "current")
-        && dir
-            .parent()
-            .is_some_and(|root| exists(&root.join("Update.exe")))
+    #[cfg(target_os = "macos")]
+    {
+        // `<X>.app/Contents/MacOS/net-watch` + `Contents/UpdateMac`.
+        dir.file_name().is_some_and(|n| n == "MacOS")
+            && dir
+                .parent()
+                .is_some_and(|c| exists(&c.join("UpdateMac")))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // AppImage (mounted exe + `$APPIMAGE`) or `<root>/current/net-watch`
+        // beside `<root>/UpdateNix`.
+        std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty())
+            || (dir.file_name().is_some_and(|n| n == "current")
+                && dir.parent().is_some_and(|r| exists(&r.join("UpdateNix"))))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        dir.file_name().is_some_and(|n| n == "current")
+            && dir
+                .parent()
+                .is_some_and(|root| exists(&root.join("Update.exe")))
+    }
 }
 
 /// Pet GIFs: `NET_WATCH_ASSETS`, then `<exe_dir>/assets/pets` (installed),
@@ -500,6 +519,7 @@ mod tests {
     #[test]
     fn velopack_and_assets_detection() {
         let exe = Path::new(r"C:\Users\u\AppData\Local\NetWatch\current\net-watch.exe");
+        #[cfg(windows)]
         assert!(is_velopack_install(exe, |p| p.ends_with("Update.exe")));
         assert!(!is_velopack_install(exe, |_| false));
         let dev = Path::new(r"E:\cargo-target\net-watch\debug\net-watch.exe");

@@ -24,7 +24,7 @@ use nw_screen_pets::PetsRuntime;
 use nw_shelllogic::geometry::Rect;
 use nw_ui_kit::{set_zoom, zoom};
 use nw_ui_state::{Action, Cx};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::HasWindowHandle;
 use serde_json::Value;
 
 /// Window title (`nw_ui_kit::shot::capture` finds the window by it).
@@ -140,11 +140,42 @@ impl Drop for OverlayView {
     }
 }
 
-fn hwnd_of(window: &Window) -> Option<isize> {
-    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+/// Map a raw window handle to an `nw_winctl::Hwnd` (Win32 HWND, X11 window
+/// id, macOS `NSWindow*`).
+pub fn hwnd_from_raw(raw: raw_window_handle::RawWindowHandle) -> Option<isize> {
+    use raw_window_handle::RawWindowHandle as R;
+    match raw {
+        R::Win32(h) => Some(h.hwnd.get()),
+        R::Xlib(h) => Some(h.window as isize),
+        R::Xcb(h) => Some(h.window.get() as isize),
+        #[cfg(target_os = "macos")]
+        R::AppKit(h) => ns_window_of_view(h.ns_view.as_ptr()),
         _ => None,
     }
+}
+
+#[cfg(target_os = "macos")]
+fn ns_window_of_view(view: *mut std::ffi::c_void) -> Option<isize> {
+    use std::ffi::{c_char, c_void};
+    unsafe extern "C" {
+        fn sel_registerName(n: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+    if view.is_null() {
+        return None;
+    }
+    // SAFETY: `view` is a live NSView* from the window handle; `-[NSView
+    // window]` takes no args and returns an object pointer.
+    let w = unsafe {
+        let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        f(view, sel_registerName(c"window".as_ptr()))
+    };
+    (!w.is_null()).then_some(w as isize)
+}
+
+fn hwnd_of(window: &Window) -> Option<isize> {
+    hwnd_from_raw(HasWindowHandle::window_handle(window).ok()?.as_raw())
 }
 
 impl OverlayView {

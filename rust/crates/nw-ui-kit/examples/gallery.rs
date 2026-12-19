@@ -429,10 +429,10 @@ fn main() {
                 cx.notify();
             });
             ex.timer(Duration::from_millis(1600)).await;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let shot = nw_ui_kit::shot::capture(TITLE, &shot_path);
-            #[cfg(not(windows))]
-            let shot: Result<(u32, u32), String> = Err("capture is Windows-only".into());
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let shot: Result<(u32, u32), String> = Err("capture unavailable on this OS".into());
             let msg = match &shot {
                 Ok((w, h)) => format!("ok\nshot {} {w}x{h}\n", shot_path.display()),
                 Err(e) => format!("ok\nshot-failed {e}\n"),

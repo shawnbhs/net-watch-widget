@@ -234,8 +234,40 @@ mod sys {
     pub fn round_corners(_: isize, _: i32) -> bool {
         false
     }
-    pub fn shell_open(_: &str) -> bool {
-        false
+    /// Linux `xdg-open`, macOS `open`; other unix: no-op `false`.
+    /// Spawned detached (a reaper thread waits) so a slow handler never blocks.
+    pub fn shell_open(target: &str) -> bool {
+        let prog = if cfg!(target_os = "macos") {
+            "open"
+        } else if cfg!(target_os = "linux") {
+            "xdg-open"
+        } else {
+            return false;
+        };
+        // A path starting with '-' must not be read as an option.
+        let arg = if target.starts_with('-') {
+            format!("./{target}")
+        } else {
+            target.to_string()
+        };
+        let child = std::process::Command::new(prog)
+            .arg(arg)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match child {
+            Ok(mut c) => {
+                std::thread::spawn(move || {
+                    let _ = c.wait();
+                });
+                true
+            }
+            Err(e) => {
+                log::debug!("{prog} failed to start: {e}");
+                false
+            }
+        }
     }
     pub fn show_toast(_: &str, _: &str) -> Result<(), String> {
         Err("toast: not Windows".into())

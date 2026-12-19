@@ -363,10 +363,102 @@ pub fn windows_tz_id() -> String {
     wide_to_string(&info.TimeZoneKeyName)
 }
 
-/// Non-Windows stub: `get_tz` returned `""` when powershell was missing.
+/// Non-Windows: best-effort IANA zone id (`TZ`, `/etc/timezone`, or the
+/// `/etc/localtime` symlink target after `zoneinfo/`); `""` when unknown.
 #[cfg(not(windows))]
 pub fn windows_tz_id() -> String {
-    String::new()
+    #[cfg(unix)]
+    {
+        unix_tz_id()
+    }
+    #[cfg(not(unix))]
+    {
+        String::new()
+    }
+}
+
+#[cfg(unix)]
+fn unix_tz_id() -> String {
+    if let Ok(tz) = std::env::var("TZ") {
+        let tz = tz.trim().trim_start_matches(':');
+        if !tz.is_empty() {
+            return tz.to_string();
+        }
+    }
+    if let Ok(s) = std::fs::read_to_string("/etc/timezone") {
+        let s = s.trim();
+        if !s.is_empty() {
+            return s.to_string();
+        }
+    }
+    std::fs::read_link("/etc/localtime")
+        .ok()
+        .and_then(|p| {
+            let s = p.to_string_lossy().into_owned();
+            s.split_once("zoneinfo/").map(|(_, z)| z.to_string())
+        })
+        .unwrap_or_default()
+}
+
+/// Tehran has no DST since 2022: fixed UTC+03:30.
+#[cfg(unix)]
+pub const TEHRAN_OFFSET_SECS: i32 = 3 * 3600 + 30 * 60;
+
+/// `HH:MM:SS` for `utc_epoch` shifted by `offset_secs` (pure; testable).
+#[cfg(unix)]
+pub fn clock_at(utc_epoch: i64, offset_secs: i32) -> String {
+    let Ok(off) = time::UtcOffset::from_whole_seconds(offset_secs) else {
+        return String::new();
+    };
+    let Ok(t) = time::OffsetDateTime::from_unix_timestamp(utc_epoch) else {
+        return String::new();
+    };
+    let t = t.to_offset(off);
+    format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second())
+}
+
+/// Tehran wall clock now.
+#[cfg(unix)]
+pub fn tehran_clock() -> String {
+    clock_at(
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+        TEHRAN_OFFSET_SECS,
+    )
+}
+
+/// Local wall clock now (UTC when the local offset cannot be read safely).
+#[cfg(unix)]
+pub fn local_clock() -> String {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    format!("{:02}:{:02}:{:02}", now.hour(), now.minute(), now.second())
+}
+
+/// Parse `system_profiler SPDisplaysDataType -json`: first GPU's
+/// `sppci_model` (or `_name`).
+pub fn parse_system_profiler_gpu(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let first = v.get("SPDisplaysDataType")?.as_array()?.first()?;
+    ["sppci_model", "_name"]
+        .iter()
+        .find_map(|k| first.get(*k)?.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// macOS GPU name via `system_profiler` (3 s cap); `None` elsewhere/on error.
+pub fn mac_gpu_name() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = run_with_timeout(
+        "system_profiler",
+        &["SPDisplaysDataType", "-json"],
+        GPU_TIMEOUT,
+    )?;
+    out.success
+        .then(|| parse_system_profiler_gpu(&out.stdout))
+        .flatten()
 }
 
 /// sidecar.py:310-316 `tz_once`: read the id once and build the message.
@@ -571,6 +663,24 @@ mod tests {
             timeout: GPU_TIMEOUT,
         };
         assert_eq!(gpu_raw(g.query().as_ref()), "N/A");
+    }
+
+    #[test]
+    fn parses_system_profiler_gpu() {
+        let j = r#"{"SPDisplaysDataType":[{"_name":"kHW_AppleM2Item","sppci_model":"Apple M2"}]}"#;
+        assert_eq!(parse_system_profiler_gpu(j).as_deref(), Some("Apple M2"));
+        let j = r#"{"SPDisplaysDataType":[{"_name":"Intel UHD"}]}"#;
+        assert_eq!(parse_system_profiler_gpu(j).as_deref(), Some("Intel UHD"));
+        assert_eq!(parse_system_profiler_gpu("{}"), None);
+        assert_eq!(parse_system_profiler_gpu("junk"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tehran_clock_fixed_offset() {
+        // 2026-01-01T00:00:00Z -> 03:30:00 Tehran.
+        assert_eq!(clock_at(1_767_225_600, TEHRAN_OFFSET_SECS), "03:30:00");
+        assert_eq!(clock_at(1_767_225_600, 0), "00:00:00");
     }
 
     /// Local-only smoke: reads the real CPU/RAM/TZ (no network, no subprocess).

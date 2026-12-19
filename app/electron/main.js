@@ -26,6 +26,11 @@ const pets = require('./pets')
 const { createDayLog } = require('./daylog')
 const fsgate = require('./fsgate')
 const { createBilling, billingAccount } = require('./billing')
+const rustbridge = require('./rustbridge')
+
+// Electron -> Rust migration: latest Windows installer of the Rust build.
+const RUST_INSTALLER_URL = 'https://github.com/shawnbhs/net-watch-widget/releases/latest/download/NetWatch-win-Setup.exe'
+const RUST_EXPORT_FILE = path.join(app.getPath('appData'), 'net-watch-ui', 'export-for-rust.json')
 
 const ROOT = path.join(__dirname, '..', '..')
 const DEV = process.argv.includes('--dev')
@@ -1479,6 +1484,23 @@ ipcMain.on('pets-home', (_e, id) => {
   if (win && !win.isDestroyed()) win.webContents.send('pet-home', id)
 })
 
+ipcMain.on('rust-export', (_e, p) => {
+  try {
+    const miniAi = typeof p?.miniAi === 'string' ? p.miniAi : null
+    const petsRaw = typeof p?.pets === 'string' ? p.pets : null
+    rustbridge.writeExport(RUST_EXPORT_FILE, rustbridge.buildExport(miniAi, petsRaw))
+  } catch (err) { console.error('[rust-export] failed', err) }
+})
+// Only reached from the banner's Install click (renderer user gesture); never automatic.
+ipcMain.on('rust-install', async () => {
+  try {
+    const dest = path.join(app.getPath('temp'), 'NetWatch-win-Setup.exe')
+    await rustbridge.download(RUST_INSTALLER_URL, dest)
+    spawn(dest, [], { detached: true, stdio: 'ignore' }).unref()
+    app.quit()
+  } catch (err) { console.error('[rust-install] failed', err) }
+})
+
 ipcMain.on('cmd', (_e, cmd) => {
   if (cmd?.cmd === 'quit') { app.quit(); return }
   if (cmd?.cmd === 'open') {
@@ -1862,6 +1884,9 @@ if (!app.requestSingleInstanceLock()) {
       '-- log cut daily at', dayLog.rotateAt)
     watchLife()
     createWindow()
+    win.webContents.once('did-finish-load', () => setTimeout(() => {
+      try { win?.webContents.send('rust-export-request') } catch { /* window went away */ }
+    }, 3000))
     watchDisplays()
     startSidecar()
   })

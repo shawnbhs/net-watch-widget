@@ -19,6 +19,9 @@ use parking_lot::Mutex;
 
 #[cfg(windows)]
 mod win;
+#[cfg(unix)]
+#[path = "unix.rs"]
+mod win;
 
 /// Routing question for `link_state` (netfast.py:40-41). Never contacted: UDP
 /// `connect()` sends no packet.
@@ -124,11 +127,11 @@ pub fn link_state() -> LinkState {
 
 /// netfast.py:192 `_best_route`: (next hop or None when on-link, if index).
 pub fn best_route(dest: Ipv4Addr) -> (Option<String>, Option<u32>) {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
         win::best_route(dest)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = dest;
         (None, None)
@@ -137,11 +140,11 @@ pub fn best_route(dest: Ipv4Addr) -> (Option<String>, Option<u32>) {
 
 /// netfast.py:165 `_adapter_alias`: interface index to alias ("Wi-Fi").
 pub fn adapter_alias(if_index: u32) -> Option<String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
         win::adapter_alias(if_index)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = if_index;
         None
@@ -150,11 +153,11 @@ pub fn adapter_alias(if_index: u32) -> Option<String> {
 
 /// netfast.py:220 `_gateway_from_route_print`: last resort, spawns `route`.
 pub fn gateway_from_route_print() -> Option<String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
         win::route_print().and_then(|out| gateway_from_route_text(&out))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     {
         None
     }
@@ -243,11 +246,11 @@ fn resolve_v4(host: &str) -> Option<Ipv4Addr> {
 }
 
 fn echo_series(dest: Ipv4Addr, count: u32, timeout_ms: u32) -> Result<Vec<Option<u32>>, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
         win::echo_series(dest, count, timeout_ms)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (dest, count, timeout_ms);
         Err("iphlpapi unavailable: not Windows".into())
@@ -263,11 +266,11 @@ pub fn pms(v: &str) -> Option<i64> {
 /// adapter, unique, at most 3. Via GetAdaptersAddresses instead of parsing
 /// `ipconfig /all` (which only matched English Windows).
 pub fn dns_servers() -> Vec<String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
         dedupe_first3(win::first_dns_per_up_adapter())
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     {
         Vec::new()
     }
@@ -299,11 +302,11 @@ pub fn icmp_probe(gw: Option<&str>, timeout_ms: u32) -> (bool, String) {
     let Ok(dest) = gw.parse::<Ipv4Addr>() else {
         return (false, "malformed address".into());
     };
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
         win::icmp_probe(dest, timeout_ms)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (dest, timeout_ms);
         (false, "iphlpapi unavailable: not Windows".into())

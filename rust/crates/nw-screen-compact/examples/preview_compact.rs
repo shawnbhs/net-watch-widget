@@ -1,4 +1,4 @@
-//! Compact-mode preview: `cargo run -p nw-screen-compact --example preview --
+//! Compact-mode preview: `cargo run -p nw-screen-compact --example preview_compact --
 //! [--scenario <name>] [--shot <png>]`. Renders `title_card` + `compact`
 //! stacked in the 372-design-px column (`w-[372px] px-1 py-2 gap-2`,
 //! App.jsx:654,673) at the fixture's zoom (`set_zoom(s.scale)`). FAKE data

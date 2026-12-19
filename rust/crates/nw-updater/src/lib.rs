@@ -29,6 +29,19 @@ use std::time::{Duration, Instant};
 /// GitHub repo that publishes `vpk pack` output as Releases (TASKS.md Q5).
 pub const REPO_URL: &str = "https://github.com/shawnbhs/net-watch-widget";
 /// Check on start, then every 6 h (C15).
+/// Manual fallback page (dev/portable copy, or in-app update failed).
+pub const DOWNLOAD_PAGE_URL: &str = "https://github.com/shawnbhs/net-watch-widget/releases/latest";
+
+/// Velopack channel for this OS; must equal the `vpk --channel` used in packaging.
+#[cfg(target_os = "windows")]
+pub const CHANNEL: &str = "win";
+#[cfg(target_os = "linux")]
+pub const CHANNEL: &str = "linux";
+#[cfg(target_os = "macos")]
+pub const CHANNEL: &str = "osx";
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+pub const CHANNEL: &str = "linux";
+
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// First quiet retry after an offline/blocked check; doubles, capped at [`CHECK_INTERVAL`].
 pub const RETRY_BASE: Duration = Duration::from_secs(2 * 60);
@@ -275,7 +288,10 @@ impl VelopackBackend {
             };
             velopack::UpdateManager::new(
                 velopack::sources::HttpSource::new_with_options(url, opts),
-                None,
+                Some(velopack::UpdateOptions {
+                    ExplicitChannel: Some(CHANNEL.to_string()),
+                    ..Default::default()
+                }),
                 None,
             )
         };
@@ -393,6 +409,14 @@ enum UiCmd {
 pub struct UpdaterHandle {
     cmds: Sender<UiCmd>,
     views: Receiver<View>,
+}
+
+impl View {
+    /// GitHub releases page for the manual "Download from GitHub" fallback.
+    // ponytail: method, not a field: nw-screen-chrome builds `View { state, note }` literals.
+    pub fn download_page_url(&self) -> &'static str {
+        DOWNLOAD_PAGE_URL
+    }
 }
 
 impl UpdaterHandle {

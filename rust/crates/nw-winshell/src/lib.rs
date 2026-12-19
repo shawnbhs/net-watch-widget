@@ -17,6 +17,8 @@
 
 pub mod autostart;
 pub mod fg;
+#[cfg(target_os = "linux")]
+mod fg_x11;
 pub mod instance;
 pub mod proctree;
 pub mod shell;

@@ -17,11 +17,45 @@ import ProviderIcon, { providerAccent, providerLabel } from './components/Provid
 import { PetsProvider, useOverlaySync } from './pets/store.jsx'
 import { PetLayer } from './pets/PetLayer.jsx'
 
+const RUST_BANNER_KEY = 'nw.rustBanner.v1'
+
+/** One-time "new version" banner (Electron -> Rust migration); also exports localStorage for the Rust build. */
+function RustBanner() {
+  const [show, setShow] = useState(false)
+  useEffect(() => {
+    const doExport = () => window.nw?.rustExport?.(
+      localStorage.getItem('nw.miniAi.v1'), localStorage.getItem('netwatch.pets.v1'))
+    doExport()
+    let until = 0
+    try { until = Number(JSON.parse(localStorage.getItem(RUST_BANNER_KEY) ?? '{}').laterUntil) || 0 } catch { /* ignore */ }
+    setShow(until <= Date.now())
+    return window.nw?.onRustExportRequest?.(doExport)
+  }, [])
+  if (!show) return null
+  const later = () => {
+    try {
+      localStorage.setItem(RUST_BANNER_KEY,
+        JSON.stringify({ laterUntil: Date.now() + 7 * 24 * 3600 * 1000 }))
+    } catch { /* private mode */ }
+    setShow(false)
+  }
+  return (
+    <div style={{ position: 'fixed', left: 6, right: 6, bottom: 6, zIndex: 9999, padding: '6px 8px',
+      font: '12px system-ui', color: '#fff', background: 'rgba(20,24,40,.92)', borderRadius: 8,
+      display: 'flex', gap: 8, alignItems: 'center' }}>
+      <span style={{ flex: 1 }}>A new faster version is available</span>
+      <button onClick={() => window.nw?.rustInstall?.()}>Install</button>
+      <button onClick={later}>Later</button>
+    </div>
+  )
+}
+
 export default function App() {
   return (
     <PaneProvider>
       <PetsProvider>
         <Widget />
+        <RustBanner />
       </PetsProvider>
     </PaneProvider>
   )

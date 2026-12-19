@@ -58,7 +58,7 @@ fn t1_round_trip() {
         assert_eq!(s.unprotect(&blob).as_deref(), Some(SECRET));
         assert!(blob.starts_with(MAGIC));
         assert_eq!(blob[MAGIC.len()], FORMAT_VERSION);
-        assert!([BACKEND_DPAPI, BACKEND_PLAINTEXT].contains(&blob_kind(&blob)));
+        assert!([BACKEND_DPAPI, BACKEND_AEAD, BACKEND_PLAINTEXT].contains(&blob_kind(&blob)));
     }
     // empty input round trips too
     let b = sys().protect(b"");
@@ -77,7 +77,16 @@ fn t2_ciphertext_hides_plaintext() {
         assert_eq!(blob[MAGIC.len() + 1], SCHEME_DPAPI_USER);
         assert!(blob.len() > SECRET.len());
     } else {
-        assert!(!s.available());
+        // unix: AEAD scheme 3 (fake key under cfg(test), real keystore never touched)
+        assert!(s.available());
+        let blob = s.protect(SECRET);
+        assert!(!contains(&blob, b"TOKEN-SENTINEL"));
+        assert!(is_protected(&blob));
+        assert_eq!(blob[MAGIC.len() + 1], SCHEME_AEAD);
+        assert_eq!(blob_kind(&blob), BACKEND_AEAD);
+        let mut bad = blob.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert_eq!(s.unprotect(&bad), None);
     }
 }
 
@@ -376,7 +385,14 @@ fn describe_matches_python() {
     assert_eq!(dsc.format_version, 1);
     assert_eq!(dsc.encrypted, s.available());
     if dsc.encrypted {
-        assert_eq!(dsc.backend, BACKEND_DPAPI);
+        assert_eq!(
+            dsc.backend,
+            if cfg!(windows) {
+                BACKEND_DPAPI
+            } else {
+                BACKEND_AEAD_KEYSTORE
+            }
+        );
         assert!(dsc.note.ends_with("Code running as this user can."));
     }
     let j = serde_json::to_value(fallback().describe()).unwrap();

@@ -25,10 +25,10 @@ pub trait Fx: Send + Sync {
         let b = std::fs::read(path).ok()?;
         serde_json::from_slice(&b).ok()
     }
-    /// core.py:2899 `_write_json_atomic`: `<path>.tmp` + fsync + replace.
+    /// core.py:2899 `_write_json_atomic`: random tmp + fsync + replace, private (0600 on unix).
     fn write_json_atomic(&self, path: &str, doc: &Value) -> bool {
         match serde_json::to_vec(doc) {
-            Ok(b) => nw_core::atomic_write(Path::new(path), &b).is_ok(),
+            Ok(b) => nw_core::atomic_write_private(Path::new(path), &b).is_ok(),
             Err(_) => false,
         }
     }

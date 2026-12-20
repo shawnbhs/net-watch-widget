@@ -328,3 +328,85 @@ fn name_sanitize_and_cli() {
     );
     assert!(run_cli(&c, &s(&["nope"])).is_err());
 }
+
+#[test]
+fn c5_reserved_names_rejected() {
+    for bad in [
+        "conf/NUL.xml",
+        "conf/con/a.xml",
+        "Aux",
+        "com1.txt",
+        "LPT9.png",
+        "x/Prn.tar.gz",
+    ] {
+        assert!(safe_rel(bad).is_err(), "{bad}");
+    }
+    for ok in ["com0.txt", "com10.txt", "console.xml", "a/lpt.gif"] {
+        assert!(safe_rel(ok).is_ok(), "{ok}");
+    }
+}
+
+#[test]
+fn c5_case_insensitive_duplicates_rejected() {
+    let t = tempfile::tempdir().unwrap();
+    let c = cfg(t.path());
+    let g = gif_bytes();
+    let z = t.path().join("d.zip");
+    std::fs::write(
+        &z,
+        zip_of(
+            &[
+                ("idle_x_8fps.gif", &g),
+                ("conf/A.xml", b"<a/>"),
+                ("conf/a.xml", b"<b/>"),
+            ],
+            None,
+        ),
+    )
+    .unwrap();
+    assert!(matches!(
+        install_pack(&c, &z, Some("p"), false),
+        Err(Error::UnsafePath(_))
+    ));
+    assert!(list_installed(&c).is_empty());
+}
+
+#[test]
+fn c5_header_body_mismatch_rejected() {
+    let t = tempfile::tempdir().unwrap();
+    let c = cfg(t.path());
+    let g = gif_bytes();
+    // PNG with IHDR claiming 8x8 but body (IDAT) holding 4x4 pixels.
+    let mut p = png(4, 4);
+    p[16..20].copy_from_slice(&8u32.to_be_bytes());
+    p[20..24].copy_from_slice(&8u32.to_be_bytes());
+    let crc = {
+        let mut h = crc32_ihdr(&p[12..29]);
+        h ^= 0;
+        h
+    };
+    p[29..33].copy_from_slice(&crc.to_be_bytes());
+    let z = t.path().join("m.zip");
+    std::fs::write(
+        &z,
+        zip_of(&[("idle_x_8fps.gif", &g), ("icon.png", &p)], None),
+    )
+    .unwrap();
+    assert!(install_pack(&c, &z, Some("p"), false).is_err());
+    assert!(list_installed(&c).is_empty());
+}
+
+fn crc32_ihdr(d: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in d {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+    }
+    !c
+}

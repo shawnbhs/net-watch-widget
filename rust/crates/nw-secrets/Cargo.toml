@@ -11,9 +11,10 @@ thiserror.workspace = true
 log.workspace = true
 zeroize.workspace = true
 serde.workspace = true
+uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows.workspace = true
+windows = { workspace = true, features = ["Win32_Security_Authorization"] }
 
 [dev-dependencies]
 tempfile.workspace = true

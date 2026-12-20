@@ -51,6 +51,22 @@ pub struct InstallReport {
 
 const ALLOWED: [&str; 8] = ["png", "gif", "xml", "txt", "json", "md", "jpg", "license"];
 
+/// Windows reserved device names (B15 #3): stem before the first `.`, any case.
+fn is_reserved(part: &str) -> bool {
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || (stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+}
+
 /// Validate a pack-relative path; returns the normalised relative path.
 pub fn safe_rel(raw: &str) -> Result<PathBuf> {
     let bad = || Error::UnsafePath(raw.to_string());
@@ -63,6 +79,9 @@ pub fn safe_rel(raw: &str) -> Result<PathBuf> {
             continue;
         }
         if part == ".." || part.contains(':') || part.ends_with(['.', ' ']) {
+            return Err(bad());
+        }
+        if is_reserved(part) {
             return Err(bad());
         }
         out.push(part);
@@ -79,6 +98,7 @@ struct Stager<'a> {
     files: usize,
     bytes: u64,
     skipped: usize,
+    seen: std::collections::HashSet<String>,
 }
 
 impl Stager<'_> {
@@ -95,6 +115,13 @@ impl Stager<'_> {
         if !ALLOWED.contains(&ext.as_str()) && !lic {
             self.skipped += 1;
             return Ok(());
+        }
+        // B15 #4: NTFS/APFS are case-insensitive; `A.xml` + `a.xml` would overwrite.
+        if !self.seen.insert(rel.to_string_lossy().to_lowercase()) {
+            return Err(Error::UnsafePath(format!(
+                "{} (case-insensitive duplicate)",
+                rel.display()
+            )));
         }
         self.files += 1;
         if self.files > self.lim.max_files {
@@ -124,6 +151,21 @@ impl Stager<'_> {
                 .into_dimensions()?;
             if w > self.lim.max_image_dim || h > self.lim.max_image_dim {
                 return Err(Error::Limit(format!("image {rel:?} is {w}x{h}")));
+            }
+            // B15 #7: header can lie; decode the body with limits and compare.
+            let mut l = image::Limits::default();
+            l.max_image_width = Some(self.lim.max_image_dim);
+            l.max_image_height = Some(self.lim.max_image_dim);
+            l.max_alloc = Some(256 * 1024 * 1024);
+            let mut rd = image::ImageReader::open(&dest)?.with_guessed_format()?;
+            rd.limits(l);
+            let img = rd.decode()?;
+            if (img.width(), img.height()) != (w, h) {
+                return Err(Error::Limit(format!(
+                    "image {rel:?} header {w}x{h} != body {}x{}",
+                    img.width(),
+                    img.height()
+                )));
             }
         }
         Ok(())
@@ -268,6 +310,7 @@ fn install_inner(
             files: 0,
             bytes: 0,
             skipped: 0,
+            seen: Default::default(),
         };
         if src.is_dir() {
             stage_dir(src, Path::new(""), &mut st, 0)?;

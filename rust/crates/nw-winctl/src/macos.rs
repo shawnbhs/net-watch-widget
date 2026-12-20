@@ -3,10 +3,14 @@
 //! off it every call soft-fails (false / None / empty). All `Rect`/`Point`/`Display`
 //! values are PHYSICAL px, top-left origin of the primary screen (Cocoa is points,
 //! bottom-left origin). `rounded`/`acrylic` are unsupported (return false);
-//! `create_pane`/`place_pane`/`destroy` are unsupported (pane pool is Windows-only).
+//! `create_pane`/`place_pane` are unsupported; `destroy`/`forget` only drop our retain (pane pool is Windows-only).
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use super::Hwnd;
 use nw_shelllogic::geometry::{Display, Point, Rect};
 use objc2::MainThreadMarker;
+use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSScreen, NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
@@ -36,14 +40,42 @@ fn dpi_of(scale: f64) -> u32 {
     (96.0 * scale).round() as u32
 }
 
-fn win<'a>(h: Hwnd) -> Option<(MainThreadMarker, &'a NSWindow)> {
-    let mtm = MainThreadMarker::new()?;
+thread_local! {
+    /// Main-thread-only owner of every NSWindow we were handed: the map keeps a
+    /// retain so the pointer behind an isize handle cannot dangle while in use.
+    static WINS: RefCell<HashMap<isize, Retained<NSWindow>>> = RefCell::new(HashMap::new());
+}
+
+/// Look up (retaining on first sight) the window for `h`. Main thread only.
+fn win(h: Hwnd) -> Option<(MainThreadMarker, Retained<NSWindow>)> {
+    let Some(mtm) = MainThreadMarker::new() else {
+        log::warn!("nw-winctl: macOS window call off the main thread; ignored");
+        return None;
+    };
     if h == 0 {
         return None;
     }
-    // SAFETY: caller contract: `h` is a live NSWindow* (from raw-window-handle) and we
-    // are on the main thread, where AppKit objects may be messaged.
-    Some((mtm, unsafe { &*(h as *const NSWindow) }))
+    WINS.with(|m| {
+        let mut m = m.borrow_mut();
+        if let Some(w) = m.get(&h) {
+            return Some((mtm, w.clone()));
+        }
+        // SAFETY: caller contract: `h` is a live NSWindow* (from raw-window-handle),
+        // we are on the main thread; `retain` takes our own +1 so it stays valid
+        // until `forget` drops it.
+        let w = unsafe { Retained::retain(h as *mut NSWindow) }?;
+        m.insert(h, w.clone());
+        Some((mtm, w))
+    })
+}
+
+/// Drop our retain on `h` (call when the window closes).
+pub fn forget(h: Hwnd) {
+    if MainThreadMarker::new().is_none() {
+        log::warn!("nw-winctl: forget off the main thread; ignored");
+        return;
+    }
+    WINS.with(|m| m.borrow_mut().remove(&h));
 }
 
 fn main_h(mtm: MainThreadMarker) -> Option<f64> {
@@ -235,7 +267,9 @@ pub fn create_pane() -> Option<Hwnd> {
 pub fn place_pane(_: Hwnd, _: Hwnd, _: Rect) -> bool {
     false
 }
-pub fn destroy(_: Hwnd) {}
+pub fn destroy(h: Hwnd) {
+    forget(h);
+}
 
 #[cfg(test)]
 mod tests {

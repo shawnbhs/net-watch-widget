@@ -556,6 +556,33 @@ pub fn native_probe() -> ProbeResult {
     }
 }
 
+/// `GetMessageW` returns 0 on WM_QUIT and -1 on error; only >0 is a message (B13 #4).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pump_continues(r: i32) -> bool {
+    r > 0
+}
+
+/// `DEVMODEW.dmPosition` is only valid when `DM_POSITION` (0x20) is set in `dmFields`;
+/// otherwise fall back to the origin (B13 #5).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn dm_position(fields: u32, x: i32, y: i32) -> (i32, i32) {
+    const DM_POSITION: u32 = 0x0000_0020;
+    if fields & DM_POSITION != 0 {
+        (x, y)
+    } else {
+        (0, 0)
+    }
+}
+
+/// Run `f` at most once per cell; later callers get the first outcome (B13 #6).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn once_result(
+    cell: &std::sync::OnceLock<Result<(), String>>,
+    f: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    cell.get_or_init(f).clone()
+}
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -564,11 +591,14 @@ mod mac;
 #[cfg(windows)]
 mod win {
     use super::{Adapter, Ppi, ProbeResult, join, parse_edid, pnp_from_interface};
+    use super::{dm_position, once_result, pump_continues};
     use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::sync::mpsc;
+    use std::sync::{OnceLock, mpsc};
     use std::time::Duration;
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{
+        ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+    };
     use windows::Win32::Graphics::Gdi::{
         DEVMODEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW,
         ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
@@ -660,6 +690,7 @@ mod win {
             }
             // SAFETY: for display devices the union holds the POINTL position arm.
             let pos = unsafe { dm.Anonymous1.Anonymous2.dmPosition };
+            let (px, py) = dm_position(dm.dmFields.0, pos.x, pos.y);
             let mut monitors = Vec::new();
             for j in 0.. {
                 let mut m = DISPLAY_DEVICEW {
@@ -683,8 +714,8 @@ mod win {
             adapters.push(Adapter {
                 gdi: wide(&a.DeviceName),
                 primary: (a.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE).0 != 0,
-                x: pos.x,
-                y: pos.y,
+                x: px,
+                y: py,
                 w: dm.dmPelsWidth,
                 h: dm.dmPelsHeight,
                 monitors,
@@ -717,6 +748,12 @@ mod win {
     /// Hidden (never shown) top-level window on its own thread: WM_DISPLAYCHANGE is
     /// broadcast to top-level windows only, so a message-only window would miss it.
     pub(super) fn watch(ppi: Ppi) -> Result<(), String> {
+        // Process-wide: one hidden window + thread, ever (B13 #6).
+        static WATCHER: OnceLock<Result<(), String>> = OnceLock::new();
+        once_result(&WATCHER, || spawn_watch(ppi))
+    }
+
+    fn spawn_watch(ppi: Ppi) -> Result<(), String> {
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
         let spawned = std::thread::Builder::new()
             .name("nw-ppi-watch".into())
@@ -733,7 +770,10 @@ mod win {
                         lpszClassName: class,
                         ..Default::default()
                     };
-                    RegisterClassW(&wc);
+                    if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                        let _ = tx.send(Err(format!("RegisterClassW: {:?}", GetLastError())));
+                        return;
+                    }
                     CreateWindowExW(
                         WS_EX_TOOLWINDOW,
                         class,
@@ -757,7 +797,7 @@ mod win {
                 let mut msg = MSG::default();
                 // SAFETY: standard message pump for this thread's window.
                 unsafe {
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    while pump_continues(GetMessageW(&mut msg, None, 0, 0).0) {
                         DispatchMessageW(&msg);
                     }
                 }

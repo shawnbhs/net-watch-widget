@@ -7,6 +7,14 @@ all-features = false
 [advisories]
 version = 2
 yanked = "deny"
+# Unmaintained-only notices (no vulnerability). Each is a transitive dep we do not control; re-check when the parent bumps.
+ignore = [
+  { id = "RUSTSEC-2024-0436", reason = "paste unmaintained; via rav1e (image AV1 encoder path), no fix upstream, macro-only crate" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained; via fontdb/gpui/gpui_renderer_wgpu, parses only bundled/system fonts; wait for gpui bump" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained; via zbus 4.4 (Linux notify-rust); upgrade when notify-rust moves to zbus 5" },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained; via zbus 4.4 (Linux notify-rust); same upgrade path" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained; via zbus 4.4 (Linux notify-rust); same upgrade path" },
+]
 
 [licenses]
 version = 2
@@ -32,6 +40,8 @@ allow = [
 
 [bans]
 multiple-versions = "warn"
+# zip < 9.0.5 has symlink/permission advisories (RUSTSEC-2026-0367..0369, 0545..0548); velopack 1.2.x pulled 8.6.
+deny = [{ name = "zip", version = "<9.0.5", reason = "RUSTSEC-2026-0367/0368/0369/0546/0548" }]
 wildcards = "allow"
 
 [sources]

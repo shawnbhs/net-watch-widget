@@ -604,7 +604,7 @@ fn sprite_of(m: &Mascot, pack: &Pack) -> Option<Sprite> {
         (Some(r), true) => (r.as_str(), false),
         _ => (p.image.as_str(), m.look_right),
     };
-    let image = c.img_dir.join(rel.trim_start_matches(['/', '\\']));
+    let image = Pack::contained_image(&c.img_dir, rel)?;
     let (w, h) = pack.image(&image, flip).map_or((0, 0), |i| i.dimensions());
     let ax = if flip {
         f64::from(w) - p.anchor.0

@@ -84,7 +84,7 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 tiny-skia = "0.12.0"
 flate2 = "1.1.11"
 winresource = "0.1.34"
-velopack = "1.2.161"
+velopack = "=1.3.39-g8d2844f"
 gpui = "0.3.0"
 raw-window-handle = "0.6.2"
 gpui_platform = "0.3.0"

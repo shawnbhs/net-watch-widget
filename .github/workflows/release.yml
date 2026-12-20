@@ -62,7 +62,7 @@ jobs:
 
       - name: Install vpk
         shell: bash
-        run: dotnet tool install -g vpk --version 1.2.161
+        run: dotnet tool install -g vpk --version 1.3.39-g8d2844f
 
       - name: Pack (Windows)
         if: matrix.channel == 'win'

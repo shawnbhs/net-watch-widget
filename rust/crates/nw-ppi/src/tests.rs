@@ -2,6 +2,31 @@
 //! unit tests. The spawn seam of the JS harness becomes the injected probe closure.
 
 use super::*;
+
+#[test]
+fn win32_hardening_helpers() {
+    // B13 #4: -1 (error) and 0 (WM_QUIT) stop the pump.
+    assert!(pump_continues(1));
+    assert!(!pump_continues(0));
+    assert!(!pump_continues(-1));
+    // B13 #5: position only trusted with DM_POSITION.
+    assert_eq!(dm_position(0x20, -1920, 5), (-1920, 5));
+    assert_eq!(dm_position(0, -1920, 5), (0, 0));
+    // B13 #6: closure runs once, second caller gets the first result.
+    let cell = std::sync::OnceLock::new();
+    let n = AtomicUsize::new(0);
+    let a = once_result(&cell, || {
+        n.fetch_add(1, Ordering::SeqCst);
+        Err("boom".into())
+    });
+    let b = once_result(&cell, || {
+        n.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    assert_eq!((a, b), (Err("boom".into()), Err("boom".into())));
+    assert_eq!(n.load(Ordering::SeqCst), 1);
+}
+
 use parking_lot::{Condvar, Mutex};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

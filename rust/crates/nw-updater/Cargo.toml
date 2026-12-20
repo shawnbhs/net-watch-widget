@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-velopack.workspace = true
+velopack = { workspace = true, features = ["public-utils"] }
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true

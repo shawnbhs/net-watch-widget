@@ -17,3 +17,12 @@ hex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[features]
+default = []
+# Real web view (wry). Off by default so the crate builds without webkit2gtk dev libs.
+webview = ["dep:wry", "dep:tao"]
+
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+wry = { version = "0.58.2", optional = true }
+tao = { version = "0.38", optional = true }

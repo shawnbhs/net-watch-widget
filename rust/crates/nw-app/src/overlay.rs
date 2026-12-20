@@ -489,21 +489,14 @@ pub fn hwnd_from_raw(raw: raw_window_handle::RawWindowHandle) -> Option<isize> {
 
 #[cfg(target_os = "macos")]
 fn ns_window_of_view(view: *mut std::ffi::c_void) -> Option<isize> {
-    use std::ffi::{c_char, c_void};
-    unsafe extern "C" {
-        fn sel_registerName(n: *const c_char) -> *mut c_void;
-        fn objc_msgSend();
-    }
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
     if view.is_null() {
         return None;
     }
     // SAFETY: `view` is a live NSView* from the window handle; `-[NSView
-    // window]` takes no args and returns an object pointer.
-    let w = unsafe {
-        let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
-            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-        f(view, sel_registerName(c"window".as_ptr()))
-    };
+    // window]` takes no args and returns an (unretained) object pointer.
+    let w: *mut AnyObject = unsafe { msg_send![&*view.cast::<AnyObject>(), window] };
     (!w.is_null()).then_some(w as isize)
 }
 
@@ -577,10 +570,15 @@ impl OverlayView {
         if self.dead {
             return false;
         }
+        let mut any = true;
         if let (Ok(p), Ok(mut s)) = (self.pets.try_borrow(), self.shim.try_borrow_mut()) {
             s.step(&p);
+            // C13: no mascots -> nothing moved, skip the repaint.
+            any = !s.slots.is_empty();
         }
-        cx.notify();
+        if any {
+            cx.notify();
+        }
         true
     }
 }

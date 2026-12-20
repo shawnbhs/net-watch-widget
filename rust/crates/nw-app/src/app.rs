@@ -906,18 +906,27 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
                 }
                 // 50 ms pump: bus -> state -> redraw.
                 cx.spawn(async move |this, cx| {
+                    // C13: 50 ms while something changed in the last ~1 s, else 150 ms
+                    // (idle CPU, B17); the first change snaps back to 50 ms.
+                    let mut quiet = 0u32;
                     loop {
+                        let ms = if quiet >= 20 { 150 } else { 50 };
                         cx.background_executor()
-                            .timer(Duration::from_millis(50))
+                            .timer(Duration::from_millis(ms))
                             .await;
                         let ok = this.update(cx, |v, cx| {
                             if v.host.as_ref().is_some_and(|h| h.quit_requested()) {
                                 cx.quit();
                             }
-                            if v.pump(cx) || v.measured.get() != v.last_size {
+                            let changed = v.pump(cx) || v.measured.get() != v.last_size;
+                            if changed {
                                 cx.notify();
                             }
+                            changed
                         });
+                        if let Ok(changed) = &ok {
+                            quiet = if *changed { 0 } else { quiet.saturating_add(1) };
+                        }
                         if ok.is_err() {
                             break;
                         }
@@ -937,9 +946,10 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
                 cx.background_executor()
                     .timer(Duration::from_millis(1500))
                     .await;
-                #[cfg(windows)]
+                // nw_ui_kit maps shot_linux.rs to `shot` on Linux.
+                #[cfg(any(windows, target_os = "linux"))]
                 let res = nw_ui_kit::shot::capture(SHOT_TITLE, &png);
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "linux")))]
                 let res: Result<(u32, u32), String> = Err("windows only".into());
                 let line = match res {
                     Ok((w, h)) => format!(

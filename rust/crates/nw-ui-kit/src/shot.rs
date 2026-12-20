@@ -17,6 +17,12 @@ unsafe extern "system" {
 }
 const PW_RENDERFULLCONTENT: u32 = 2;
 
+/// BGRA buffer size for a w*h window, in usize with overflow checks (B13 #7).
+fn buf_len(w: i32, h: i32) -> Option<usize> {
+    let (w, h) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);
+    w.checked_mul(h)?.checked_mul(4)
+}
+
 pub fn capture(title: &str, out: &std::path::Path) -> Result<(u32, u32), String> {
     // SAFETY: plain Win32 GDI calls on handles we create and release here;
     // every buffer passed is sized from the same w/h; PrintWindow matches
@@ -30,9 +36,22 @@ pub fn capture(title: &str, out: &std::path::Path) -> Result<(u32, u32), String>
         if w <= 0 || h <= 0 {
             return Err(format!("bad rect {w}x{h}"));
         }
+        let len = buf_len(w, h).ok_or_else(|| format!("rect too large {w}x{h}"))?;
         let screen = GetDC(None);
+        if screen.is_invalid() {
+            return Err("GetDC failed".into());
+        }
         let mem = CreateCompatibleDC(Some(screen));
+        if mem.is_invalid() {
+            ReleaseDC(None, screen);
+            return Err("CreateCompatibleDC failed".into());
+        }
         let bmp = CreateCompatibleBitmap(screen, w, h);
+        if bmp.is_invalid() {
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+            return Err("CreateCompatibleBitmap failed".into());
+        }
         let old = SelectObject(mem, bmp.into());
         let printed = PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT);
         let mut info = BITMAPINFO {
@@ -47,7 +66,7 @@ pub fn capture(title: &str, out: &std::path::Path) -> Result<(u32, u32), String>
             },
             ..Default::default()
         };
-        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let mut buf = vec![0u8; len];
         SelectObject(mem, old);
         let lines = GetDIBits(
             mem,
@@ -80,5 +99,25 @@ pub fn capture(title: &str, out: &std::path::Path) -> Result<(u32, u32), String>
         )
         .map_err(|e| format!("png: {e}"))?;
         Ok((w as u32, h as u32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::buf_len;
+
+    #[test]
+    fn buf_len_checked() {
+        assert_eq!(buf_len(10, 20), Some(800));
+        assert_eq!(buf_len(-1, 5), None);
+        assert_eq!(buf_len(0, 0), Some(0));
+        // i32 math would wrap here (w*h*4 > i32::MAX); usize math is exact on 64-bit.
+        assert_eq!(
+            buf_len(i32::MAX, i32::MAX),
+            usize::try_from(i32::MAX)
+                .ok()
+                .and_then(|m| m.checked_mul(m))
+                .and_then(|p| p.checked_mul(4))
+        );
     }
 }

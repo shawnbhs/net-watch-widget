@@ -11,6 +11,11 @@ pub mod gate;
 pub mod parse;
 pub mod providers;
 pub mod webview;
+#[cfg(all(
+    feature = "webview",
+    any(windows, target_os = "macos", target_os = "linux")
+))]
+pub mod wry_view;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -27,7 +32,9 @@ use crate::gate::{BLOCKED_REASON, BlockedContainment, Containment, DIRECT_UNAVAI
 use crate::providers::{
     Account, MAX_RESULT_CHARS, billing_account, data_dir_name, parse_https, partition_for, provider,
 };
-use crate::webview::{LaunchSpec, Launcher, RefusingLauncher, WebView};
+#[allow(unused_imports)] // only the non-webview default_launcher + tests use it
+use crate::webview::RefusingLauncher;
+use crate::webview::{LaunchSpec, Launcher, WebView};
 
 /// Wall clock in ms (`Date.now()`).
 pub type Clock = Box<dyn Fn() -> f64 + Send + Sync>;
@@ -69,13 +76,28 @@ pub struct Billing {
     windows: Mutex<HashMap<String, Arc<dyn WebView>>>,
 }
 
+#[cfg(all(
+    feature = "webview",
+    any(windows, target_os = "macos", target_os = "linux")
+))]
+fn default_launcher() -> Box<dyn Launcher> {
+    Box::new(crate::wry_view::WryLauncher)
+}
+#[cfg(not(all(
+    feature = "webview",
+    any(windows, target_os = "macos", target_os = "linux")
+)))]
+fn default_launcher() -> Box<dyn Launcher> {
+    Box::new(RefusingLauncher)
+}
+
 impl Billing {
     pub fn new(cfg: &nw_core::Config, bus: EngineSide) -> Self {
         Self::with_parts(
             cfg,
             bus,
             Box::new(BlockedContainment),
-            Box::new(RefusingLauncher),
+            default_launcher(),
             Box::new(wall_ms),
         )
     }

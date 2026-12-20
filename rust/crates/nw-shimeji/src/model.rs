@@ -6,8 +6,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const MAX_XML: u64 = 2 * 1024 * 1024;
-const MAX_IMG_DIM: u32 = 4096;
-const CACHE_CAP: usize = 256;
+pub(crate) const MAX_IMG_DIM: u32 = 2048;
+/// Total decoded-RGBA byte budget of the per-pack image cache.
+pub(crate) const CACHE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_DESCEND: usize = 8;
+
+#[derive(Debug, Default)]
+struct ImgCache {
+    map: HashMap<(PathBuf, bool), Arc<RgbaImage>>,
+    bytes: usize,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -114,12 +122,40 @@ impl Character {
         self.behaviors.iter().position(|b| b.name == name)
     }
     /// First behavior whose action is the given Embedded class (Fall/Dragged/Thrown).
+    /// Stock packs wrap the Embedded actions in Sequences, so fall back to the behavior
+    /// named after the class, then to a behavior whose Sequence descends into the class.
     pub fn find_embedded(&self, class: &Embedded) -> Option<usize> {
-        self.behaviors.iter().position(|b| {
-            self.actions
-                .get(&b.action)
-                .is_some_and(|a| a.kind == Kind::Embedded && a.class.as_ref() == Some(class))
-        })
+        let direct = |name: &str| self.has_class(name, class, 0, true);
+        if let Some(i) = self.behaviors.iter().position(|b| direct(&b.action)) {
+            return Some(i);
+        }
+        let want = match class {
+            Embedded::Fall => "Fall",
+            Embedded::Dragged => "Dragged",
+            Embedded::Thrown => "Thrown",
+            _ => return None,
+        };
+        if let Some(i) = self.behaviors.iter().position(|b| b.name == want) {
+            return Some(i);
+        }
+        self.behaviors
+            .iter()
+            .position(|b| self.has_class(&b.action, class, 0, false))
+    }
+
+    fn has_class(&self, name: &str, class: &Embedded, depth: usize, top_only: bool) -> bool {
+        let Some(a) = self.actions.get(name) else {
+            return false;
+        };
+        if a.kind == Kind::Embedded {
+            return a.class.as_ref() == Some(class);
+        }
+        !top_only
+            && depth < MAX_DESCEND
+            && a.kind == Kind::Sequence
+            && a.children
+                .iter()
+                .any(|c| self.has_class(&c.name, class, depth + 1, false))
     }
 }
 
@@ -127,7 +163,7 @@ impl Character {
 pub struct Pack {
     pub root: PathBuf,
     pub characters: Vec<Character>,
-    cache: Mutex<HashMap<(PathBuf, bool), Arc<RgbaImage>>>,
+    cache: Mutex<ImgCache>,
 }
 
 impl Pack {
@@ -185,8 +221,28 @@ impl Pack {
         Ok(Pack {
             root: dir.to_path_buf(),
             characters,
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(ImgCache::default()),
         })
+    }
+
+    /// Join `rel` (from actions.xml) under `img_dir`; `None` if it would leave `img_dir`.
+    pub fn contained_image(img_dir: &Path, rel: &str) -> Option<PathBuf> {
+        use std::path::Component;
+        let rel = rel.trim_start_matches(['/', '\\']).replace('\\', "/");
+        let rel = rel.as_str();
+        let ok = Path::new(rel)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+        if !ok || rel.contains(':') {
+            return None;
+        }
+        let joined = img_dir.join(rel);
+        if let (Ok(base), Ok(real)) = (img_dir.canonicalize(), joined.canonicalize())
+            && !real.starts_with(base)
+        {
+            return None;
+        }
+        Some(joined)
     }
 
     pub fn character(&self, name: &str) -> Option<usize> {
@@ -197,7 +253,7 @@ impl Pack {
     pub fn image(&self, path: &Path, flip: bool) -> Option<Arc<RgbaImage>> {
         let key = (path.to_path_buf(), flip);
         if let Ok(c) = self.cache.lock()
-            && let Some(i) = c.get(&key)
+            && let Some(i) = c.map.get(&key)
         {
             return Some(i.clone());
         }
@@ -206,16 +262,28 @@ impl Pack {
             log::warn!("shimeji: image too large {}", path.display());
             return None;
         }
-        let mut im = image::open(path).ok()?.to_rgba8();
+        let mut reader = image::ImageReader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?;
+        let mut lim = image::Limits::default();
+        lim.max_image_width = Some(MAX_IMG_DIM);
+        lim.max_image_height = Some(MAX_IMG_DIM);
+        lim.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(lim);
+        let mut im = reader.decode().ok()?.to_rgba8();
         if flip {
             image::imageops::flip_horizontal_in_place(&mut im);
         }
+        let size = im.as_raw().len();
         let a = Arc::new(im);
         if let Ok(mut c) = self.cache.lock() {
-            if c.len() >= CACHE_CAP {
-                c.clear();
+            if c.bytes + size > CACHE_BYTES {
+                c.map.clear();
+                c.bytes = 0;
             }
-            c.insert(key, a.clone());
+            c.bytes += size;
+            c.map.insert(key, a.clone());
         }
         Some(a)
     }

@@ -101,6 +101,39 @@ pub(crate) fn is_echo_reply(buf: &[u8], seq: u16) -> bool {
     icmp.len() >= 8 && icmp[0] == 0 && u16::from_be_bytes([icmp[6], icmp[7]]) == seq
 }
 
+/// Datagram send must be all-or-nothing: a short count is a failure (B13 #27).
+fn sent_complete(sent: isize, len: usize) -> bool {
+    usize::try_from(sent).is_ok_and(|n| n == len)
+}
+
+fn poll_interrupted() -> bool {
+    std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+}
+
+#[cfg(test)]
+mod eintr_tests {
+    use super::*;
+
+    #[test]
+    fn short_or_failed_send_rejected() {
+        // red before: only  was rejected, a short send passed.
+        assert!(sent_complete(16, 16));
+        assert!(!sent_complete(8, 16));
+        assert!(!sent_complete(-1, 16));
+    }
+
+    #[test]
+    fn eintr_detected() {
+        // SAFETY: errno location is thread-local; setting it is sound.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            *libc::__errno_location() = libc::EINTR;
+        }
+        #[cfg(target_os = "linux")]
+        assert!(poll_interrupted());
+    }
+}
+
 struct DgramIcmp(libc::c_int);
 
 impl DgramIcmp {
@@ -131,7 +164,7 @@ impl DgramIcmp {
                 std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
             )
         };
-        if sent < 0 {
+        if !sent_complete(sent, pkt.len()) {
             return None;
         }
         let deadline = start + Duration::from_millis(u64::from(timeout_ms));
@@ -146,6 +179,9 @@ impl DgramIcmp {
             let ms = left.as_millis().min(i32::MAX as u128) as libc::c_int;
             // SAFETY: one valid pollfd, nfds = 1.
             let rc = unsafe { libc::poll(&mut pfd, 1, ms.max(1)) };
+            if rc < 0 && poll_interrupted() {
+                continue; // EINTR: retry with the recomputed remaining time
+            }
             if rc <= 0 {
                 return None;
             }

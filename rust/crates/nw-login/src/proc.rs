@@ -16,6 +16,9 @@ pub struct RealLauncher;
 /// A spawned login CLI plus (Windows) its job object.
 pub struct RealChild {
     child: Child,
+    /// Set once `try_wait` reported exit: the pid may be reaped and reused,
+    /// so no signal is sent to it/its group afterwards (B13 #9).
+    exited: bool,
     #[cfg(windows)]
     job: Option<job::Job>,
 }
@@ -38,11 +41,16 @@ impl Launcher for RealLauncher {
             use std::os::windows::process::CommandExt;
             const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(if console {
-                CREATE_NEW_CONSOLE
-            } else {
-                CREATE_NO_WINDOW
-            });
+            // Suspended so the child is in the job before it runs a single
+            // instruction (no escaped grandchildren, B13 #11).
+            cmd.creation_flags(
+                job::CREATE_SUSPENDED
+                    | if console {
+                        CREATE_NEW_CONSOLE
+                    } else {
+                        CREATE_NO_WINDOW
+                    },
+            );
         }
         #[cfg(not(windows))]
         let _ = console;
@@ -53,21 +61,36 @@ impl Launcher for RealLauncher {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let child = cmd.spawn()?;
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut child = cmd.spawn()?;
         #[cfg(windows)]
         {
             let job = job::Job::assign(&child);
-            Ok(Box::new(RealChild { child, job }))
+            if let Err(e) = job::resume(&child) {
+                let _ = child.kill();
+                return Err(e);
+            }
+            Ok(Box::new(RealChild {
+                child,
+                exited: false,
+                job,
+            }))
         }
         #[cfg(not(windows))]
-        Ok(Box::new(RealChild { child }))
+        Ok(Box::new(RealChild {
+            child,
+            exited: false,
+        }))
     }
 }
 
 impl ChildProc for RealChild {
     fn poll(&mut self) -> Result<Option<Option<i32>>, ()> {
         match self.child.try_wait() {
-            Ok(Some(st)) => Ok(Some(st.code())),
+            Ok(Some(st)) => {
+                self.exited = true;
+                Ok(Some(st.code()))
+            }
             Ok(None) => Ok(None),
             Err(_) => Err(()),
         }
@@ -76,7 +99,7 @@ impl ChildProc for RealChild {
         // Python `terminate()` on Windows is TerminateProcess == kill; on
         // POSIX it is SIGTERM (to the group: the CLI is often a wrapper).
         #[cfg(unix)]
-        if signal_group(self.child.id(), libc::SIGTERM) {
+        if !self.exited && signal_group(self.child.id(), libc::SIGTERM) {
             return Ok(());
         }
         self.child.kill().map_err(|_| ())
@@ -87,13 +110,16 @@ impl ChildProc for RealChild {
             j.terminate();
         }
         #[cfg(unix)]
-        let _ = signal_group(self.child.id(), libc::SIGKILL);
+        if !self.exited {
+            let _ = signal_group(self.child.id(), libc::SIGKILL);
+        }
         self.child.kill().map_err(|_| ())
     }
     fn wait(&mut self, grace: f64) -> bool {
         let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(grace.max(0.0));
         loop {
             if matches!(self.child.try_wait(), Ok(Some(_))) {
+                self.exited = true;
                 return true;
             }
             if std::time::Instant::now() >= end {
@@ -167,6 +193,25 @@ mod job {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject, TerminateJobObject,
     };
+
+    pub const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtResumeProcess(process: HANDLE) -> i32;
+    }
+
+    /// Resume the suspended initial thread (NTSTATUS >= 0 is success).
+    pub fn resume(child: &Child) -> std::io::Result<()> {
+        let ph = HANDLE(child.as_raw_handle());
+        // SAFETY:  is the live process handle owned by .
+        let st = unsafe { NtResumeProcess(ph) };
+        if st >= 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!("NtResumeProcess {st:#x}")))
+        }
+    }
 
     /// Owned job handle; KILL_ON_JOB_CLOSE so dropping it also ends the tree.
     pub struct Job(HANDLE);
@@ -282,6 +327,37 @@ mod unix_tests {
         let a = discover_login_argv("codex", &[], Some(&p)).unwrap();
         assert_eq!(a[1], "login");
         assert_eq!(discover_login_argv("claude", &[], Some(&p)), None);
+    }
+
+    #[test]
+    fn no_signal_after_exit_seen() {
+        let d = tempfile::tempdir().unwrap();
+        let argv: Vec<String> = ["/bin/sh", "-c", "exit 0"].map(String::from).to_vec();
+        let mut c = RealLauncher
+            .spawn(&argv, &BTreeMap::new(), d.path(), false)
+            .unwrap();
+        assert!(c.wait(5.0));
+        // red before: `exited` flag absent; kill_tree/terminate re-signalled the stale pgid.
+        c.terminate().unwrap();
+        c.kill_tree().unwrap();
+    }
+
+    #[test]
+    fn exited_flag_set_by_poll() {
+        let d = tempfile::tempdir().unwrap();
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        let _ = d;
+        let mut rc = RealChild {
+            child,
+            exited: false,
+        };
+        assert!(!rc.exited);
+        let _ = rc.poll();
+        assert!(rc.exited);
     }
 
     #[test]

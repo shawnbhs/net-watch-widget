@@ -111,11 +111,48 @@ fn ev(kind: &str, detail: impl Into<String>) -> Evidence {
     }
 }
 
+/// Run value names detect() may record (and rollback may restore). B15 #12.
+pub const RUN_VALUE_ALLOWLIST: [&str; 4] =
+    [RUN_VALUE_LEGACY, "net-watch-ui", "NetWatch", "Net Watch"];
+
+fn run_name_allowed(name: &str) -> bool {
+    RUN_VALUE_ALLOWLIST
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case(name))
+}
+
 fn run_matches(name: &str, cmd: &str) -> bool {
     let c = cmd.to_ascii_lowercase();
-    name.eq_ignore_ascii_case(RUN_VALUE_LEGACY)
-        || c.contains("net-watch-widget")
-        || (c.contains("electron.exe") && c.contains("net-watch"))
+    run_name_allowed(name)
+        && (name.eq_ignore_ascii_case(RUN_VALUE_LEGACY)
+            || c.contains("net-watch-widget")
+            || (c.contains("electron.exe") && c.contains("net-watch")))
+}
+
+/// Task Scheduler XML as schtasks prints it has `\r\r\n` (lossy UTF-16 decode); `/XML`
+/// recreate wants `\r\n` (B4 note).
+pub fn normalize_task_xml(xml: &str) -> String {
+    xml.replace("\r\r\n", "\r\n")
+}
+
+/// Path of `watchdog.py` named in a task command line, if any.
+fn watchdog_path(cmd: &str) -> Option<String> {
+    let cmd = cmd.replace("&quot;", "\"");
+    let end = cmd.to_ascii_lowercase().find("watchdog.py")? + "watchdog.py".len();
+    let pre = &cmd[..end];
+    let start = pre
+        .rfind('"')
+        .or_else(|| pre.rfind(' '))
+        .map_or(0, |i| i + 1);
+    Some(pre[start..].to_string())
+}
+
+/// `p` lexically inside `root` (no `..`).
+fn inside(root: &Path, p: &Path) -> bool {
+    p.starts_with(root)
+        && !p
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
 }
 fn proc_matches(p: &Proc) -> bool {
     let n = p.name.to_ascii_lowercase();
@@ -229,6 +266,9 @@ pub struct Rollback {
     pub task_xml: Option<String>,
     pub env_python: Option<String>,
     pub killed: Vec<Proc>,
+    /// watchdog.py path recorded from the task command; rollback requires it in the XML.
+    #[serde(default)]
+    pub watchdog_path: Option<String>,
     /// Imported files: path -> previous content (None = did not exist).
     pub imported: BTreeMap<String, Option<String>>,
 }
@@ -276,14 +316,15 @@ pub fn read_export(f: &Path) -> Result<Vec<(&'static str, serde_json::Value)>, S
             ));
         }
     }
-    Ok([("miniAi", "ai_picker.json"), ("pets", "pets.json")]
-        .into_iter()
-        .filter_map(|(key, out)| {
-            v.get(key)
-                .filter(|x| !x.is_null())
-                .map(|x| (out, x.clone()))
-        })
-        .collect())
+    let mut out = Vec::new();
+    for (key, file) in [("miniAi", "ai_picker.json"), ("pets", "pets.json")] {
+        match v.get(key) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(x) if x.is_object() => out.push((file, x.clone())),
+            Some(_) => return Err(format!("{EXPORT_FILE}: '{key}' must be a JSON object")),
+        }
+    }
+    Ok(out)
 }
 
 /// Applies the migration. The rollback file is written BEFORE any change.
@@ -296,6 +337,7 @@ pub fn apply(sys: &dyn System, dirs: &Dirs, d: &Detection) -> Result<ApplyReport
         task_xml: d.task_xml.clone(),
         env_python: d.env_python.clone(),
         killed: d.procs.clone(),
+        watchdog_path: d.task_command.as_deref().and_then(watchdog_path),
         imported: BTreeMap::new(),
     };
     let mut imports: Vec<(PathBuf, String)> = Vec::new();
@@ -365,16 +407,38 @@ pub fn apply(sys: &dyn System, dirs: &Dirs, d: &Detection) -> Result<ApplyReport
 }
 
 /// Restores everything recorded in a rollback file. Killed processes are not restarted.
-pub fn rollback(sys: &dyn System, file: &Path) -> Result<Vec<String>, String> {
+/// Everything is validated before anything is applied (B15 #12).
+pub fn rollback(sys: &dyn System, file: &Path, dirs: &Dirs) -> Result<Vec<String>, String> {
     let txt = std::fs::read_to_string(file).map_err(|e| format!("read {}: {e}", file.display()))?;
     let rb: Rollback = serde_json::from_str(&txt).map_err(|e| format!("bad rollback: {e}"))?;
+    for (n, _) in &rb.run_values {
+        if !run_name_allowed(n) {
+            return Err(format!("rollback rejected: Run value '{n}' not allowed"));
+        }
+    }
+    if let Some(x) = &rb.task_xml {
+        let ok = rb.watchdog_path.as_deref().is_some_and(|w| {
+            !w.is_empty()
+                && x.replace("&quot;", "\"")
+                    .to_ascii_lowercase()
+                    .contains(&w.to_ascii_lowercase())
+        });
+        if !ok {
+            return Err("rollback rejected: task XML lacks the recorded watchdog.py path".into());
+        }
+    }
+    for p in rb.imported.keys() {
+        if !inside(&dirs.rust, Path::new(p)) {
+            return Err(format!("rollback rejected: {p} is outside the data dir"));
+        }
+    }
     let mut out = Vec::new();
     for (n, c) in &rb.run_values {
         sys.set_run_value(n, c)?;
         out.push(format!("restored Run value {n}"));
     }
     if let Some(x) = &rb.task_xml {
-        sys.create_task(TASK_NAME, x)?;
+        sys.create_task(TASK_NAME, &normalize_task_xml(x))?;
         out.push(format!("recreated task {TASK_NAME}"));
     }
     if let Some(v) = &rb.env_python {
@@ -720,7 +784,10 @@ pub fn run_cli_with(args: &[String], sys: &dyn System, dirs: Option<&Dirs>) -> (
         }
         "rollback" => match args.get(1) {
             None => (2, j(serde_json::json!({"error": "rollback needs FILE"}))),
-            Some(f) => match rollback(sys, Path::new(f)) {
+            Some(f) => match dirs
+                .ok_or_else(|| "no data dir".to_string())
+                .and_then(|d| rollback(sys, Path::new(f), d))
+            {
                 Ok(s) => (0, j(serde_json::json!({"restored": s}))),
                 Err(e) => (1, j(serde_json::json!({"error": e}))),
             },
@@ -749,7 +816,7 @@ mod tests {
         s.run.insert("IPBar".into(), "pythonw ip_bar.py".into());
         s.run.insert("Other".into(), "C:\\other.exe".into());
         s.run.insert(
-            "Mine".into(),
+            "NetWatch".into(),
             "C:\\e\\electron.exe C:\\code\\net-watch-widget\\app".into(),
         );
         s.task = Some(XML.into());
@@ -772,7 +839,7 @@ mod tests {
         std::fs::create_dir_all(d.old_data()).unwrap();
         std::fs::write(
             d.old_data().join(EXPORT_FILE),
-            r#"{"version":1,"exportedAt":"t","miniAi":["x"],"pets":{"a":1}}"#,
+            r#"{"version":1,"exportedAt":"t","miniAi":{"x":1},"pets":{"a":1}}"#,
         )
         .unwrap();
         std::fs::create_dir_all(d.mirror()).unwrap();
@@ -799,6 +866,17 @@ mod tests {
         assert!(steps.iter().any(|s| s.starts_with("OPTIONAL")));
     }
     #[test]
+    fn c6_helpers() {
+        assert_eq!(normalize_task_xml("a\r\r\nb\r\n"), "a\r\nb\r\n");
+        assert!(run_name_allowed("NETWATCH") && !run_name_allowed("evil"));
+        assert_eq!(
+            watchdog_path(r#"python &quot;C:\x\watchdog.py&quot; --a"#).as_deref(),
+            Some(r"C:\x\watchdog.py")
+        );
+        assert!(inside(Path::new("/r"), Path::new("/r/a")));
+        assert!(!inside(Path::new("/r"), Path::new("/r/../a")));
+    }
+    #[test]
     fn empty_when_nothing() {
         let sys = FakeSystem::new(FakeState::default());
         assert!(detect(&sys, None).is_empty());
@@ -822,7 +900,7 @@ mod tests {
         assert!(d.mirror().is_dir() && d.watchdog().is_file());
         assert!(d.rust.join("imported/pets.json").is_file());
         assert!(d.rust.join("imported/ai_picker.json").is_file());
-        rollback(&sys, &r.rollback_file).unwrap();
+        rollback(&sys, &r.rollback_file, &d).unwrap();
         let s = sys.state.borrow();
         assert_eq!(
             s.run.get("IPBar").map(String::as_str),
@@ -842,7 +920,7 @@ mod tests {
         std::fs::write(d.rust.join("imported/pets.json"), "OLD").unwrap();
         let sys = FakeSystem::new(old());
         let r = apply(&sys, &d, &detect(&sys, Some(&d))).unwrap();
-        rollback(&sys, &r.rollback_file).unwrap();
+        rollback(&sys, &r.rollback_file, &d).unwrap();
         assert_eq!(
             std::fs::read_to_string(d.rust.join("imported/pets.json")).unwrap(),
             "OLD"

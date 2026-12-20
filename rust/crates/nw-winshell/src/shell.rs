@@ -83,12 +83,35 @@ pub fn open_url(url: &str) -> bool {
 }
 
 /// sidecar.py:2475-2476 `open_log`: open a local file with its default app.
-/// Refuses paths that do not exist as a regular file.
+/// Refuses anything but an existing `.log`/`.txt` regular file that is under
+/// the app data dir or is the configured IP log itself (B13 #15: ShellExecute
+/// would otherwise run an .exe/.bat/.lnk).
 pub fn open_path(path: &Path) -> bool {
-    if !path.is_file() {
+    let cfg = nw_core::config();
+    let log = ip_log_path(cfg);
+    if !openable(path, &nw_core::app_data_dir(cfg), &log) {
+        log::debug!("open_path refused a path outside the allow-list");
         return false;
     }
     sys::shell_open(&path.to_string_lossy())
+}
+
+/// Pure allow-list check behind [`open_path`].
+fn openable(path: &Path, data_dir: &Path, log: &Path) -> bool {
+    let ext_ok = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("txt"));
+    if !ext_ok || !path.is_file() {
+        return false;
+    }
+    let Ok(real) = path.canonicalize() else {
+        return false;
+    };
+    if log.canonicalize().is_ok_and(|l| l == real) {
+        return true;
+    }
+    data_dir.canonicalize().is_ok_and(|d| real.starts_with(d))
 }
 
 // ---------------------------------------------------------------- toast
@@ -332,6 +355,36 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         assert!(!open_path(&d.path().join("nope.txt")));
         assert!(!open_path(d.path()));
+    }
+
+    /// B13 #15. red before: an .exe/.bat under any dir was opened.
+    #[test]
+    fn openable_only_log_txt_under_data_dir_or_the_log() {
+        let data = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let w = |d: &Path, n: &str| {
+            let p = d.join(n);
+            std::fs::write(&p, b"x").unwrap();
+            p
+        };
+        let (ok_log, ok_txt) = (w(data.path(), "a.LOG"), w(data.path(), "b.txt"));
+        let (exe, bat) = (w(data.path(), "c.exe"), w(data.path(), "d.bat"));
+        let outside = w(other.path(), "e.txt");
+        let none = other.path().join("none.txt");
+        for p in [&ok_log, &ok_txt] {
+            assert!(openable(p, data.path(), &none), "{p:?}");
+        }
+        for p in [&exe, &bat, &outside] {
+            assert!(!openable(p, data.path(), &none), "{p:?}");
+        }
+        // The configured IP log is allowed even outside the data dir.
+        assert!(openable(&outside, data.path(), &outside));
+        // `..` traversal out of the data dir is canonicalised away.
+        let sneaky = data
+            .path()
+            .join("..")
+            .join(other.path().file_name().unwrap());
+        assert!(!openable(&sneaky.join("e.txt"), data.path(), &none));
     }
 
     #[test]

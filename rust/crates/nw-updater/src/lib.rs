@@ -263,6 +263,65 @@ pub struct VelopackBackend {
     pending: Option<velopack::UpdateInfo>,
 }
 
+/// True when a feed `FileName` is a plain file name: no path separator, no
+/// `..`, no scheme/drive colon, no control chars (B15 #13). `url.join` would
+/// otherwise let a feed redirect a download to another host.
+pub fn is_plain_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && !name.contains("..")
+        && !name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
+}
+
+/// Wraps the real source and rejects any feed asset with a non-plain
+/// `FileName` before velopack joins it onto the feed URL (B15 #13).
+/// velopack 1.3.39: `UpdateSource` sources/mod.rs:23, `HttpSource` sources/http.rs:12;
+/// needs feature `public-utils` for `bundle::Manifest` in the trait signature.
+struct GuardedSource<S: velopack::sources::UpdateSource>(S);
+
+fn check_names(feed: &velopack::VelopackAssetFeed) -> Result<(), velopack::Error> {
+    match feed
+        .Assets
+        .iter()
+        .find(|a| !is_plain_file_name(&a.FileName))
+    {
+        Some(_) => Err(velopack::Error::InvalidPackage(
+            "feed asset name is not a plain file name".into(),
+        )),
+        None => Ok(()),
+    }
+}
+
+impl<S: velopack::sources::UpdateSource> velopack::sources::UpdateSource for GuardedSource<S> {
+    fn get_release_feed(
+        &self,
+        channel: &str,
+        app: &velopack::bundle::Manifest,
+        staged_user_id: &str,
+    ) -> Result<velopack::VelopackAssetFeed, velopack::Error> {
+        let feed = self.0.get_release_feed(channel, app, staged_user_id)?;
+        check_names(&feed)?;
+        Ok(feed)
+    }
+
+    fn download_release_entry(
+        &self,
+        asset: &velopack::VelopackAsset,
+        local_file: &std::path::Path,
+        progress_sender: Option<Sender<i16>>,
+    ) -> Result<(), velopack::Error> {
+        if !is_plain_file_name(&asset.FileName) {
+            return Err(velopack::Error::InvalidPackage(
+                "feed asset name is not a plain file name".into(),
+            ));
+        }
+        self.0
+            .download_release_entry(asset, local_file, progress_sender)
+    }
+}
+
 /// `https://github.com/<repo>/releases/latest/download/` - GitHub redirects each
 /// file to the latest release's asset; no API call, no 60/h rate limit.
 pub fn feed_url() -> String {
@@ -287,7 +346,7 @@ impl VelopackBackend {
                 ..Default::default()
             };
             velopack::UpdateManager::new(
-                velopack::sources::HttpSource::new_with_options(url, opts),
+                GuardedSource(velopack::sources::HttpSource::new_with_options(url, opts)),
                 Some(velopack::UpdateOptions {
                     ExplicitChannel: Some(CHANNEL.to_string()),
                     ..Default::default()

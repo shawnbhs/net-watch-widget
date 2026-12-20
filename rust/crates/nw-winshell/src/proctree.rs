@@ -47,11 +47,24 @@ pub fn process_table() -> Vec<ProcEntry> {
 }
 
 /// Terminate one pid. `false` if gone, refused, or pid 0 / our own pid.
+/// The start stamp is re-checked right before the kill, so a recycled pid
+/// (B13 #3) is not hit.
 pub fn kill_pid(pid: u32) -> bool {
+    kill_stamped(pid, sys::start_stamp(pid))
+}
+
+/// Kill `pid` only if it is still the process that had start stamp `stamp`.
+fn kill_stamped(pid: u32, stamp: Option<u64>) -> bool {
     if pid == 0 || pid == std::process::id() {
         return false;
     }
-    sys::terminate(pid)
+    stamp.is_some() && sys::terminate(pid, stamp)
+}
+
+/// `true` when the process now behind a pid is the one we snapshotted.
+/// Unknown on either side = not the same (fail closed: never kill).
+fn same_process(expected: Option<u64>, actual: Option<u64>) -> bool {
+    matches!((expected, actual), (Some(a), Some(b)) if a == b)
 }
 
 /// Kill `root` and all its descendants, children first. Never panics;
@@ -60,9 +73,13 @@ pub fn kill_tree(root: u32) -> usize {
     if root == 0 || root == std::process::id() {
         return 0;
     }
-    kill_order(&process_table(), root)
+    // Stamp every victim at snapshot time; each kill re-checks its stamp.
+    let order = kill_order(&process_table(), root);
+    let stamps: Vec<Option<u64>> = order.iter().map(|&p| sys::start_stamp(p)).collect();
+    order
         .into_iter()
-        .filter(|&p| kill_pid(p))
+        .zip(stamps)
+        .filter(|&(p, st)| kill_stamped(p, st))
         .count()
 }
 
@@ -79,12 +96,38 @@ pub fn kill_child_tree(child: &mut std::process::Child) -> usize {
 #[cfg(windows)]
 mod sys {
     use super::ProcEntry;
-    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        TerminateProcess,
+    };
+
+    fn creation(h: HANDLE) -> Option<u64> {
+        let (mut c, mut x, mut k, mut u) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        // SAFETY: valid handle with query right; four live out-structs.
+        unsafe { GetProcessTimes(h, &mut c, &mut x, &mut k, &mut u) }.ok()?;
+        Some((u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime))
+    }
+
+    /// Creation time (FILETIME) of `pid`; `None` if gone or inaccessible.
+    pub fn start_stamp(pid: u32) -> Option<u64> {
+        // SAFETY: handle opened with query right only, closed after use.
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let t = creation(h);
+            let _ = CloseHandle(h);
+            t
+        }
+    }
 
     pub fn snapshot() -> Vec<ProcEntry> {
         let mut out = Vec::new();
@@ -110,13 +153,19 @@ mod sys {
         out
     }
 
-    pub fn terminate(pid: u32) -> bool {
-        // SAFETY: handle opened with terminate right only, closed after use.
+    /// Terminate `pid` only if its creation time still equals `expected`.
+    /// Check and kill share ONE handle, so the pid cannot be recycled between.
+    pub fn terminate(pid: u32, expected: Option<u64>) -> bool {
+        // SAFETY: handle opened with terminate+query rights, closed after use.
         unsafe {
-            let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) else {
+            let Ok(h) = OpenProcess(
+                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                pid,
+            ) else {
                 return false;
             };
-            let ok = TerminateProcess(h, 1).is_ok();
+            let ok = super::same_process(expected, creation(h)) && TerminateProcess(h, 1).is_ok();
             let _ = CloseHandle(h);
             ok
         }
@@ -131,6 +180,13 @@ fn parse_proc_stat(line: &str) -> Option<ProcEntry> {
     let rest = line.get(line.rfind(')')? + 1..)?;
     let ppid = rest.split_whitespace().nth(1)?.parse().ok()?;
     Some(ProcEntry { pid, ppid })
+}
+
+/// Field 22 (`starttime`, ticks since boot) of a `/proc/<pid>/stat` line.
+#[cfg_attr(windows, allow(dead_code))]
+fn parse_proc_starttime(line: &str) -> Option<u64> {
+    let rest = line.get(line.rfind(')')? + 1..)?;
+    rest.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// Parse `ps -A -o pid=,ppid=` output (macOS fallback).
@@ -149,7 +205,7 @@ fn parse_ps(out: &str) -> Vec<ProcEntry> {
 
 #[cfg(not(windows))]
 mod sys {
-    use super::{ProcEntry, parse_proc_stat, parse_ps};
+    use super::{ProcEntry, parse_proc_starttime, parse_proc_stat, parse_ps};
 
     /// Linux: `/proc/*/stat`. Elsewhere (macOS): `ps` fallback.
     pub fn snapshot() -> Vec<ProcEntry> {
@@ -176,12 +232,63 @@ mod sys {
             .unwrap_or_default()
     }
 
-    /// SIGKILL (TerminateProcess parity). `false` if gone or refused.
-    pub fn terminate(pid: u32) -> bool {
+    /// Start stamp: Linux `/proc` starttime; elsewhere a hash of
+    /// `ps -o lstart=` (second resolution, still catches pid reuse).
+    pub fn start_stamp(pid: u32) -> Option<u64> {
+        if cfg!(target_os = "linux") {
+            let l = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            return parse_proc_starttime(&l);
+        }
+        let out = std::process::Command::new("ps")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        let t = String::from_utf8_lossy(&out.stdout);
+        let t = t.trim();
+        (!t.is_empty()).then(|| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            t.hash(&mut h);
+            h.finish()
+        })
+    }
+
+    /// SIGKILL (TerminateProcess parity) once the stamp is re-verified right
+    /// before the signal. Linux pins the process with a pidfd first, so the
+    /// verified process is the one signalled; elsewhere the window is the
+    /// re-check → kill gap (ponytail: macOS has no pidfd).
+    /// `false` if gone, refused or recycled.
+    pub fn terminate(pid: u32, expected: Option<u64>) -> bool {
         let Ok(p) = libc::pid_t::try_from(pid) else {
             return false;
         };
         if p <= 0 {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: pidfd_open takes (pid, flags) integers only.
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, p, 0) };
+            if fd >= 0 {
+                let fd = fd as libc::c_int;
+                let ok = super::same_process(expected, start_stamp(pid)) && {
+                    // SAFETY: valid pidfd; null siginfo, flags 0.
+                    unsafe {
+                        libc::syscall(
+                            libc::SYS_pidfd_send_signal,
+                            fd,
+                            libc::SIGKILL,
+                            std::ptr::null::<libc::siginfo_t>(),
+                            0,
+                        ) == 0
+                    }
+                };
+                // SAFETY: fd is ours, closed once.
+                unsafe { libc::close(fd) };
+                return ok;
+            }
+        }
+        if !super::same_process(expected, start_stamp(pid)) {
             return false;
         }
         // SAFETY: plain syscall on an integer pid; no pointers involved.
@@ -236,9 +343,35 @@ mod tests {
         assert_eq!(kill_tree(std::process::id()), 0);
     }
 
-    /// Spawns its own throwaway tree (cmd → ping) and kills only that.
-    /// `#[ignore]`: the shared brief forbids real subprocesses in the default
-    /// test run; run on demand with `cargo test -p nw-winshell -- --ignored`.
+    /// B13 #3. red before: no stamp check existed, a recycled pid was killed.
+    #[test]
+    fn same_process_fails_closed_on_reuse_or_unknown() {
+        assert!(same_process(Some(7), Some(7)));
+        assert!(!same_process(Some(7), Some(8)), "recycled pid");
+        assert!(!same_process(None, Some(7)));
+        assert!(!same_process(Some(7), None));
+        assert!(!same_process(None, None));
+    }
+
+    #[test]
+    fn stamped_kill_refuses_zero_self_and_missing_stamp() {
+        let me = std::process::id();
+        assert!(!kill_stamped(me, Some(1)), "never self");
+        assert!(!kill_stamped(0, Some(1)));
+        assert!(
+            !kill_stamped(me.wrapping_add(1), None),
+            "no stamp = no kill"
+        );
+        assert!(!kill_pid(4_000_000), "gone pid has no stamp");
+    }
+
+    #[test]
+    fn proc_starttime_parses_field_22() {
+        let l = "42 (we ird) name) S 7 1 1 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 200";
+        assert_eq!(parse_proc_starttime(l), Some(987_654));
+        assert_eq!(parse_proc_starttime("1 (x) S 1"), None);
+    }
+
     #[test]
     fn proc_stat_and_ps_parsing() {
         let e = parse_proc_stat("42 (we ird) name) S 7 1 1 0").unwrap();

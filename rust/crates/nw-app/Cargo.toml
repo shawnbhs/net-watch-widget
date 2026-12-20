@@ -43,6 +43,9 @@ nw-shimeji.workspace = true
 nw-petmaker.workspace = true
 nw-migrate.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
 

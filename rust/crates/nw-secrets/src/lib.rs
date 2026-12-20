@@ -15,12 +15,14 @@
 
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 mod aead;
+mod private;
 pub use aead::{KeyStore, KeyringStore, VaultKey, resolve_key};
+pub use private::{is_owner_only, write_atomic_private};
 
 use nw_core::Config;
 
@@ -343,7 +345,7 @@ impl Secrets {
         dpapi::protect(data)
     }
 
-    fn dpapi_unprotect(&self, payload: &[u8]) -> Option<Vec<u8>> {
+    fn dpapi_unprotect(&self, payload: &[u8]) -> Option<zeroize::Zeroizing<Vec<u8>>> {
         if !self.dpapi {
             return None;
         }
@@ -368,7 +370,9 @@ impl Secrets {
         match parse_header(blob) {
             Header::Legacy => Some(blob.to_vec()),
             Header::Scheme(SCHEME_PLAINTEXT, p) => Some(p.to_vec()),
-            Header::Scheme(SCHEME_DPAPI_USER, p) => self.dpapi_unprotect(p),
+            Header::Scheme(SCHEME_DPAPI_USER, p) => {
+                self.dpapi_unprotect(p).map(|mut z| std::mem::take(&mut *z))
+            }
             Header::Scheme(SCHEME_AEAD, p) => self.key()?.open(p),
             _ => None,
         }
@@ -472,41 +476,9 @@ impl Secrets {
     }
 }
 
-/// aisecrets.py:485-520
+/// aisecrets.py:485-520 — random tmp + `create_new`, 0600 / owner-only DACL (see `private`).
 fn write_atomic_0600(path: &Path, blob: &[u8]) -> io::Result<()> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let res = (|| {
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(blob)?;
-        f.flush()?;
-        f.sync_all()?;
-        drop(f);
-        // std::fs::rename = MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows: atomic replace.
-        fs::rename(&tmp, path)
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return res;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Best effort, like aisecrets.py:513-520.
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    write_atomic_private(path, blob)
 }
 
 // ---------------------------------------------------------------- DPAPI binding
@@ -522,6 +494,7 @@ mod dpapi {
         CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData,
     };
     use windows::core::PCWSTR;
+    use zeroize::Zeroizing;
 
     // Our constant must equal the SDK's (and therefore never include LOCAL_MACHINE).
     const _: () = assert!(
@@ -539,16 +512,16 @@ mod dpapi {
 
     /// aisecrets.py:237-255 — copy the LocalAlloc'd output, wipe it if asked
     /// (plaintext), then always LocalFree.
-    fn take_out(out: &mut CRYPT_INTEGER_BLOB, wipe: bool) -> Vec<u8> {
+    fn take_out(out: &mut CRYPT_INTEGER_BLOB, wipe: bool) -> Zeroizing<Vec<u8>> {
         if out.pbData.is_null() {
-            return Vec::new();
+            return Zeroizing::new(Vec::new());
         }
         let len = out.cbData as usize;
         // SAFETY: on return DPAPI hands us ownership of `cbData` bytes at `pbData`
         // (LocalAlloc'd, non-null checked above); we read them once, optionally
         // zero them, then free exactly once and null the pointer.
         let v = unsafe {
-            let v = std::slice::from_raw_parts(out.pbData, len).to_vec();
+            let v = Zeroizing::new(std::slice::from_raw_parts(out.pbData, len).to_vec());
             if wipe {
                 std::ptr::write_bytes(out.pbData, 0, len);
             }
@@ -578,13 +551,13 @@ mod dpapi {
                 &mut out,
             )
         };
-        let bytes = take_out(&mut out, false);
-        r.ok().map(|_| bytes)
+        let mut bytes = take_out(&mut out, false);
+        r.ok().map(|_| std::mem::take(&mut *bytes))
     }
 
     /// aisecrets.py:305-330 — `None` for another user's/machine's blob, truncated
     /// or tampered payload. No error text derived from the payload.
-    pub fn unprotect(payload: &[u8]) -> Option<Vec<u8>> {
+    pub fn unprotect(payload: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         let inp = in_blob(payload)?;
         let ent = in_blob(ENTROPY)?;
         let mut out = CRYPT_INTEGER_BLOB::default();
@@ -611,7 +584,7 @@ mod dpapi {
     pub fn protect(_data: &[u8]) -> Option<Vec<u8>> {
         None
     }
-    pub fn unprotect(_payload: &[u8]) -> Option<Vec<u8>> {
+    pub fn unprotect(_payload: &[u8]) -> Option<zeroize::Zeroizing<Vec<u8>>> {
         None
     }
 }

@@ -291,7 +291,7 @@ mod sys {
     };
     use windows::Win32::Foundation::{
         COLORREF, ERROR_CLASS_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HWND, LPARAM, LRESULT,
-        POINT, RECT, WPARAM,
+        POINT, RECT, SetLastError, WIN32_ERROR, WPARAM,
     };
     use windows::Win32::Graphics::Dwm::{
         DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -303,16 +303,17 @@ mod sys {
         MONITORINFOEXW, MonitorFromPoint,
     };
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
         MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GWL_STYLE, GetCursorPos,
-        GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HTTRANSPARENT, HWND_TOPMOST,
-        IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, MA_NOACTIVATE, MONITORINFOF_PRIMARY,
-        RegisterClassExW, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+        GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+        HTTRANSPARENT, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, MA_NOACTIVATE,
+        MONITORINFOF_PRIMARY, RegisterClassExW, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOWNOACTIVATE,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
         SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
         WINDOW_STYLE, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW, WNDPROC, WS_CAPTION,
         WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -348,7 +349,15 @@ mod sys {
         }
         let w = hw(h);
         // SAFETY: IsWindow accepts any value, including stale handles.
-        unsafe { IsWindow(Some(w)) }.as_bool().then_some(w)
+        if !unsafe { IsWindow(Some(w)) }.as_bool() {
+            return None;
+        }
+        // A recycled handle may name another process's window: only ours.
+        let mut pid = 0u32;
+        // SAFETY: `w` was just checked live; `pid` outlives the call.
+        unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
+        // SAFETY: no arguments.
+        (pid == unsafe { GetCurrentProcessId() }).then_some(w)
     }
 
     pub(crate) fn styles(w: HWND) -> (WINDOW_STYLE, WINDOW_EX_STYLE) {
@@ -362,12 +371,27 @@ mod sys {
         (WINDOW_STYLE(s as u32), WINDOW_EX_STYLE(e as u32))
     }
 
-    fn set_style(w: HWND, s: WINDOW_STYLE, e: WINDOW_EX_STYLE) {
+    /// One checked SetWindowLongPtrW: 0 is only a failure when GetLastError != 0.
+    fn set_long(
+        w: HWND,
+        idx: windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX,
+        v: u32,
+    ) -> bool {
         // SAFETY: `w` is a live window; both indices take a style bitmask.
         unsafe {
-            SetWindowLongPtrW(w, GWL_STYLE, s.0 as i32 as isize);
-            SetWindowLongPtrW(w, GWL_EXSTYLE, e.0 as i32 as isize);
+            SetLastError(WIN32_ERROR(0));
+            let prev = SetWindowLongPtrW(w, idx, v as i32 as isize);
+            if prev == 0 && GetLastError() != WIN32_ERROR(0) {
+                log::warn!("nw-winctl: SetWindowLongPtrW({}) failed", idx.0);
+                return false;
+            }
         }
+        true
+    }
+
+    /// Sets style then ex-style; false (and no ex-style write) if either fails.
+    fn set_style(w: HWND, s: WINDOW_STYLE, e: WINDOW_EX_STYLE) -> bool {
+        set_long(w, GWL_STYLE, s.0) && set_long(w, GWL_EXSTYLE, e.0)
     }
 
     /// `HWND_TOPMOST`, verified: Windows silently ignores it (returns success)
@@ -402,7 +426,12 @@ mod sys {
         if reshow {
             show(h, false);
         }
-        set_style(w, s1, e1);
+        if !set_style(w, s1, e1) {
+            if reshow {
+                show(h, true);
+            }
+            return false;
+        }
         corner(w, DWMWCP_DONOTROUND);
         // SAFETY: `w` is live; pointer/size describe a local u32 that outlives the call.
         let _ = unsafe {
@@ -427,7 +456,9 @@ mod sys {
         if e1 == e0 {
             return true;
         }
-        set_style(w, s0, e1);
+        if !set_style(w, s0, e1) {
+            return false;
+        }
         if on {
             // A layered window without attributes is invisible; alpha 255 = unchanged look.
             // SAFETY: `w` is live and now WS_EX_LAYERED.
@@ -825,7 +856,9 @@ mod sys {
     pub fn destroy(h: Hwnd) {
         if let Some(w) = alive(h) {
             // SAFETY: we created `w`; fails harmlessly off its thread.
-            let _ = unsafe { DestroyWindow(w) };
+            if let Err(e) = unsafe { DestroyWindow(w) } {
+                log::warn!("nw-winctl: DestroyWindow failed: {e}");
+            }
         }
     }
 }

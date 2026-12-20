@@ -102,16 +102,21 @@ mod imp {
         let mut nonce = [0u8; NONCE_LEN];
         SystemRandom::new().fill(&mut nonce).ok()?;
         let mut buf = data.to_vec();
-        key(k)?
+        let sealed = key(k)?
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce),
                 Aad::from(aad()),
                 &mut buf,
             )
-            .ok()?;
+            .ok();
+        if sealed.is_none() {
+            zeroize::Zeroize::zeroize(&mut buf);
+            return None;
+        }
         let mut out = Vec::with_capacity(NONCE_LEN + buf.len());
         out.extend_from_slice(&nonce);
         out.extend_from_slice(&buf);
+        zeroize::Zeroize::zeroize(&mut buf);
         Some(out)
     }
 
@@ -121,13 +126,13 @@ mod imp {
         }
         let (n, ct) = payload.split_at(NONCE_LEN);
         let nonce = Nonce::try_assume_unique_for_key(n).ok()?;
-        let mut buf = ct.to_vec();
+        let mut buf = zeroize::Zeroizing::new(ct.to_vec());
         let plain_len = key(k)?
             .open_in_place(nonce, Aad::from(aad()), &mut buf)
             .ok()?
             .len();
         buf.truncate(plain_len);
-        Some(buf)
+        Some(std::mem::take(&mut *buf))
     }
 }
 
@@ -169,7 +174,7 @@ fn keyfile(path: &Path) -> Option<VaultKey> {
     if path.exists() {
         return None; // wrong-size/unreadable file: never overwrite
     }
-    let k = imp::random_key()?;
+    let k = zeroize::Zeroizing::new(imp::random_key()?);
     if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(d).ok()?;
     }
@@ -181,11 +186,11 @@ fn keyfile(path: &Path) -> Option<VaultKey> {
         o.mode(0o600);
     }
     let mut f = o.open(path).ok()?;
-    if f.write_all(&k).and_then(|_| f.sync_all()).is_err() {
+    if f.write_all(&*k).and_then(|_| f.sync_all()).is_err() {
         let _ = fs::remove_file(path);
         return None;
     }
-    Some(VaultKey::from_bytes(k, false))
+    Some(VaultKey::from_bytes(*k, false))
 }
 
 /// Keystore first; key file when the keystore is unavailable. A key already in the file stays
@@ -193,6 +198,7 @@ fn keyfile(path: &Path) -> Option<VaultKey> {
 pub fn resolve_key(ks: &dyn KeyStore, keyfile_path: &Path) -> Option<VaultKey> {
     match ks.load() {
         Ok(Some(v)) => {
+            let v = zeroize::Zeroizing::new(v);
             if let Some(k) = to_key(&v) {
                 return Some(VaultKey::from_bytes(k, true));
             }
@@ -203,9 +209,9 @@ pub fn resolve_key(ks: &dyn KeyStore, keyfile_path: &Path) -> Option<VaultKey> {
             if keyfile_path.exists() {
                 return keyfile(keyfile_path);
             }
-            let k = imp::random_key()?;
-            if ks.store(&k).is_ok() {
-                return Some(VaultKey::from_bytes(k, true));
+            let k = zeroize::Zeroizing::new(imp::random_key()?);
+            if ks.store(&*k).is_ok() {
+                return Some(VaultKey::from_bytes(*k, true));
             }
             warn_once("keystore refused the new key");
             keyfile(keyfile_path)

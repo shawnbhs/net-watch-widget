@@ -37,6 +37,45 @@ fn rings_start_with_cpu_ram_gpu_then_picks() {
     }
 }
 
+fn spec(label: &str, v: Option<f64>) -> RingSpec {
+    RingSpec {
+        id: "x".into(),
+        label: label.into(),
+        value: v,
+        color: None,
+        thin: false,
+        stale: false,
+        note: None,
+        reset: None,
+    }
+}
+
+#[test]
+fn ring_tooltips_match_electron_titles() {
+    // red before: ring_tip did not exist; tooltips were not asserted on the strip specs.
+    assert_eq!(ring_tip(&spec("CPU", Some(37.4))), "CPU \u{b7} 37%");
+    assert_eq!(ring_tip(&spec("CPU", None)), "CPU \u{b7} no reading yet");
+    let mut r = spec("Claude \u{b7} 5h", Some(72.0));
+    r.reset = Some("2h 5m".into());
+    assert_eq!(
+        ring_tip(&r),
+        "Claude \u{b7} 5h \u{b7} 72% \u{b7} resets in 2h 5m"
+    );
+    r.stale = true;
+    r.note = Some("offline".into());
+    assert_eq!(
+        ring_tip(&r),
+        "Claude \u{b7} 5h \u{b7} 72% \u{b7} resets in 2h 5m \u{b7} last known (offline)"
+    );
+    let mut g = spec("GPU", None);
+    g.note = Some("RTX 4070".into());
+    assert_eq!(ring_tip(&g), "GPU \u{b7} RTX 4070");
+    // every fixture ring has a non-empty tip starting with its label
+    for x in ring_specs(&fx("mini_top"), NOW) {
+        assert!(ring_tip(&x).starts_with(&x.label), "{}", x.id);
+    }
+}
+
 #[test]
 fn booting_has_only_system_rings_or_empty_picks() {
     let r = ring_specs(&fx("booting_empty"), NOW);

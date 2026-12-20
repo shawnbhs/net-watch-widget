@@ -12,6 +12,42 @@ pub struct DayLogger {
     echo: bool,
 }
 
+/// Mask secrets before a line reaches disk/stderr (B14 #8): `Bearer <t>`,
+/// `sk-<t>`, `token=<t>` and `"access_token":"<t>"` (also refresh/id/api
+/// key forms). Hand-rolled scan, no regex dep.
+pub fn redact(s: &str) -> String {
+    const KEYS: [&str; 4] = ["bearer ", "sk-", "token=", "token\":"];
+    let low = s.to_ascii_lowercase();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        let hit = KEYS.iter().find(|k| low[i..].starts_with(**k));
+        let Some(k) = hit else {
+            let ch = s[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        };
+        let mut j = i + k.len();
+        out.push_str(&s[i..j]);
+        // JSON form: skip optional space and opening quote.
+        if k.ends_with(':') {
+            while s[j..].starts_with([' ', '"']) {
+                out.push(s[j..].chars().next().unwrap_or(' '));
+                j += 1;
+            }
+        }
+        let n = s[j..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '&' | '}'))
+            .unwrap_or(s.len() - j);
+        if n > 0 {
+            out.push_str("[REDACTED]");
+        }
+        i = j + n;
+    }
+    out
+}
+
 /// Which records reach the file.
 pub fn keep(level: log::Level, target: &str, msg: &str) -> bool {
     match level {
@@ -26,7 +62,7 @@ impl log::Log for DayLogger {
         m.level() <= log::Level::Info
     }
     fn log(&self, r: &log::Record) {
-        let msg = r.args().to_string();
+        let msg = redact(&r.args().to_string());
         if !keep(r.level(), r.target(), &msg) {
             return;
         }
@@ -79,6 +115,20 @@ mod tests {
         assert!(keep(log::Level::Info, "nw_host", "[start] pid 1"));
         assert!(!keep(log::Level::Info, "gpui", "frame"));
         assert!(!keep(log::Level::Debug, "net_watch", "[x]"));
+    }
+
+    #[test]
+    fn redacts_secrets() {
+        let r = redact("hdr Authorization: Bearer abc.DEF-1 end");
+        assert_eq!(r, "hdr Authorization: Bearer [REDACTED] end");
+        assert_eq!(redact("key sk-live123 x"), "key sk-[REDACTED] x");
+        assert_eq!(redact("u?token=zzz&a=1"), "u?token=[REDACTED]&a=1");
+        assert_eq!(
+            redact(r#"{"access_token":"s3cr3t","x":1}"#),
+            r#"{"access_token":"[REDACTED]","x":1}"#
+        );
+        assert_eq!(redact("héllo wörld ok"), "héllo wörld ok");
+        assert_eq!(redact("Bearer "), "Bearer ");
     }
 
     #[test]

@@ -393,3 +393,28 @@ fn github_only_and_channel() {
         "https://github.com/shawnbhs/net-watch-widget/releases/latest"
     );
 }
+
+#[test]
+fn feed_file_name_must_be_plain() {
+    for ok in [
+        "NetWatch-1.0.0-full.nupkg",
+        "releases.win.json",
+        "a_b-c.1.nupkg",
+    ] {
+        assert!(is_plain_file_name(ok), "{ok}");
+    }
+    for bad in [
+        "",
+        ".",
+        "..",
+        "https://evil.example/x.nupkg",
+        "//evil.example/x.nupkg",
+        "a/b.nupkg",
+        "a\\b.nupkg",
+        "../x.nupkg",
+        "C:x.nupkg",
+        "x\n.nupkg",
+    ] {
+        assert!(!is_plain_file_name(bad), "{bad:?}");
+    }
+}

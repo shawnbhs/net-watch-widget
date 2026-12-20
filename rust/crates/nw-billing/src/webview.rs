@@ -1,6 +1,6 @@
 //! The web-view seam. billing.js drove Electron `BrowserWindow`s; the Rust
 //! build will drive `wry` (WebView2) here once it is a workspace dependency
-//! (TASKS.md Decisions Q1). Until then [`RefusingLauncher`] refuses, and the
+//! (feature `webview`, `wry_view.rs`). Without it [`RefusingLauncher`] refuses, and the
 //! gate in front of it is closed anyway.
 
 use std::path::PathBuf;
@@ -50,8 +50,41 @@ pub trait Launcher: Send + Sync {
     fn create(&self, spec: &LaunchSpec) -> Option<Arc<dyn WebView>>;
 }
 
-/// The only launcher this build ships: `wry` is not a dependency yet, so it
-/// can never prove a direct transport and never creates a window.
+/// billing.js:155-163 `DOM_SCRIPT` (JS template `\\s` == `\s` here).
+pub const DOM_SCRIPT: &str = r#"(() => {
+  const visible = (e) => e && e.getClientRects().length && getComputedStyle(e).visibility === 'visible'
+  const t = (e) => (visible(e) && e.innerText || '').replace(/\s+/g, ' ').trim()
+  const rows = []
+  for (const dt of document.querySelectorAll('dt')) { const dd = dt.nextElementSibling; if (visible(dt) && visible(dd) && dd.tagName === 'DD') rows.push({ label: t(dt), value: t(dd) }) }
+  for (const th of document.querySelectorAll('tr > th')) { const td = th.nextElementSibling; if (visible(th) && visible(td) && td.tagName === 'TD') rows.push({ label: t(th), value: t(td) }) }
+  const ids = rows.filter((r) => /^(email|email address|signed in as)$/i.test(r.label.replace(/:$/, '')))
+  return { identity: ids.length === 1 ? ids[0].value : '', rows: rows.slice(0, 200) }
+})()"#;
+
+/// billing.js:164-171 `CLAUDE_SCRIPT` (embeds [`DOM_SCRIPT`]).
+pub fn claude_script() -> String {
+    format!(
+        r#"(async () => {{
+  const get = async (p) => {{ const r = await fetch(p, {{ credentials: 'same-origin' }}); return r.ok ? r.json() : null }}
+  const orgs = await get('/api/organizations')
+  if (!Array.isArray(orgs) || orgs.length !== 1 || !/^[0-9a-f-]{{36}}$/i.test(orgs[0] && orgs[0].uuid)) return {{ identity: '', payload: null }}
+  const payload = await get('/api/organizations/' + orgs[0].uuid + '/subscription_details')
+  const dom = {DOM_SCRIPT}
+  return {{ identity: dom.identity, payload }}
+}})()"#
+    )
+}
+
+/// billing.js:172 `SCRIPTS[kind]`: fixed collectors only, never page input.
+pub fn script_for(kind: Kind) -> String {
+    match kind {
+        Kind::Dom => DOM_SCRIPT.to_owned(),
+        Kind::ClaudeJson => claude_script(),
+    }
+}
+
+/// The launcher used when the `webview` feature is off (or the OS has no web
+/// view): never proves a direct transport and never creates a window.
 pub struct RefusingLauncher;
 
 impl Launcher for RefusingLauncher {
@@ -60,5 +93,18 @@ impl Launcher for RefusingLauncher {
     }
     fn create(&self, _spec: &LaunchSpec) -> Option<Arc<dyn WebView>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::*;
+    #[test]
+    fn collectors_are_the_fixed_scripts() {
+        assert!(script_for(Kind::Dom).contains("querySelectorAll('dt')"));
+        assert!(script_for(Kind::Dom).contains(r"replace(/\s+/g"));
+        let c = script_for(Kind::ClaudeJson);
+        assert!(c.contains("/api/organizations") && c.contains(DOM_SCRIPT));
+        assert!(c.contains("{36}$/i"));
     }
 }

@@ -423,3 +423,60 @@ fn xcheck_python_vault() {
     let out = std::env::var("NWSEC_XCHECK_OUT").unwrap();
     s.write_secret(Path::new(&out), &exp, false).unwrap();
 }
+
+#[test]
+fn private_write_is_owner_only_and_leaves_no_tmp() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("v.bin");
+    write_atomic_private(&p, b"one").unwrap();
+    write_atomic_private(&p, b"two").unwrap();
+    assert_eq!(fs::read(&p).unwrap(), b"two");
+    assert!(is_owner_only(&p).unwrap(), "owner-only mode/DACL read back");
+    assert_eq!(listing(d.path()), vec!["v.bin".to_string()]);
+}
+
+#[test]
+fn private_write_ignores_planted_fixed_tmp_name() {
+    // B14 #2/#4: a pre-planted `<path>.tmp` (loose perms / symlink target) is never used.
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("v.bin");
+    fs::write(d.path().join("v.bin.tmp"), b"planted").unwrap();
+    write_atomic_private(&p, b"secret").unwrap();
+    assert_eq!(fs::read(&p).unwrap(), b"secret");
+    assert_eq!(fs::read(d.path().join("v.bin.tmp")).unwrap(), b"planted");
+    assert!(is_owner_only(&p).unwrap());
+}
+
+#[test]
+fn loose_file_is_detected_not_owner_only() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("loose.bin");
+    fs::write(&p, b"x").unwrap(); // inherits parent ACL / umask: broader than one owner ACE
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert!(!is_owner_only(&p).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn private_write_unix_mode_is_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.bin");
+    write_atomic_private(&p, b"x").unwrap();
+    assert_eq!(
+        fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn write_secret_file_is_owner_only() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("acc.json");
+    fallback().write_secret(&p, SECRET, false).unwrap();
+    assert!(is_owner_only(&p).unwrap());
+}

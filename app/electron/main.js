@@ -1488,13 +1488,14 @@ ipcMain.on('rust-export', (_e, p) => {
   try {
     const miniAi = typeof p?.miniAi === 'string' ? p.miniAi : null
     const petsRaw = typeof p?.pets === 'string' ? p.pets : null
+    if ((miniAi?.length ?? 0) + (petsRaw?.length ?? 0) > rustbridge.MAX_EXPORT) { console.error('[rust-export] too large'); return }
     rustbridge.writeExport(RUST_EXPORT_FILE, rustbridge.buildExport(miniAi, petsRaw))
   } catch (err) { console.error('[rust-export] failed', err) }
 })
 // Only reached from the banner's Install click (renderer user gesture); never automatic.
 ipcMain.on('rust-install', async () => {
   try {
-    const dest = path.join(app.getPath('temp'), 'NetWatch-win-Setup.exe')
+    const dest = rustbridge.tempInstallerPath(app.getPath('temp'))
     await rustbridge.download(RUST_INSTALLER_URL, dest)
     spawn(dest, [], { detached: true, stdio: 'ignore' }).unref()
     app.quit()

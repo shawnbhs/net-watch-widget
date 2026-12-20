@@ -319,3 +319,21 @@ mod win32 {
         hide(owner.0);
     }
 }
+
+#[cfg(windows)]
+mod foreign_window {
+    use windows::Win32::UI::WindowsAndMessaging::GetShellWindow;
+
+    /// Explorer's shell window is live but not ours: every call must refuse it.
+    #[test]
+    fn alive_rejects_other_process_window() {
+        // SAFETY: no arguments.
+        let sh = unsafe { GetShellWindow() };
+        if sh.0.is_null() {
+            return; // no shell (service session): nothing to assert
+        }
+        let h = sh.0 as isize;
+        assert!(crate::sys::alive(h).is_none());
+        assert!(!crate::apply_widget_style(h));
+    }
+}

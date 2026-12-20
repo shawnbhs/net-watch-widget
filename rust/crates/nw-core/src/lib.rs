@@ -226,24 +226,63 @@ pub fn app_data_dir(cfg: &Config) -> PathBuf {
 
 // ---------------------------------------------------------------- atomic write
 
-/// Atomic replace: `<path>.tmp` → write → flush → fsync → rename over target.
-/// On failure the temp file is removed and the error returned. Never keeps a
-/// backup copy (aisecrets.py:444-449). Parent dir is created if missing.
+/// Atomic replace: unique `<name>.<rand>.tmp` in the same dir (`create_new`, so
+/// a pre-planted file/symlink is never followed) → write → flush → fsync →
+/// rename over target. On unix an existing target keeps its mode. On failure
+/// the temp file is removed. Never keeps a backup copy (aisecrets.py:444-449).
+/// Parent dir is created if missing.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_impl(path, bytes, false)
+}
+
+/// Like [`atomic_write`] but for secrets: on unix the file is always mode 0600
+/// (created 0600, so never briefly readable). Windows: same as `atomic_write`.
+pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_impl(path, bytes, true)
+}
+
+fn tmp_suffix() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    format!("{:x}{:x}{:x}", std::process::id(), nanos, n)
+}
+
+fn atomic_write_impl(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!("{name}.{}.tmp", tmp_suffix()));
     let res = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
+        let mut oo = fs::OpenOptions::new();
+        oo.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            oo.mode(0o600);
+        }
+        let mut f = oo.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if private {
+                0o600
+            } else {
+                fs::metadata(path).map_or(0o600, |m| m.permissions().mode() & 0o7777)
+            };
+            f.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+        #[cfg(not(unix))]
+        let _ = private;
         f.write_all(bytes)?;
         f.flush()?;
         f.sync_all()?;
@@ -334,6 +373,49 @@ mod tests {
         assert_eq!(
             c.paths("NOPE", "a; ;%X%"),
             vec![PathBuf::from("a"), PathBuf::from("xx")]
+        );
+    }
+
+    #[test]
+    fn atomic_tmp_names_unique_and_no_leftovers() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("f.txt");
+        assert_ne!(tmp_suffix(), tmp_suffix());
+        atomic_write(&p, b"1").unwrap();
+        atomic_write(&p, b"2").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"2");
+        let n = fs::read_dir(d.path()).unwrap().count();
+        assert_eq!(n, 1);
+        // fixed legacy tmp name is not touched
+        fs::write(d.path().join("g.txt.tmp"), b"x").unwrap();
+        atomic_write(&d.path().join("g.txt"), b"y").unwrap();
+        assert_eq!(fs::read(d.path().join("g.txt.tmp")).unwrap(), b"x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a");
+        fs::write(&p, b"o").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+        atomic_write(&p, b"n").unwrap();
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        let q = d.path().join("secret");
+        atomic_write_private(&q, b"t").unwrap();
+        assert_eq!(
+            fs::metadata(&q).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::set_permissions(&q, fs::Permissions::from_mode(0o644)).unwrap();
+        atomic_write_private(&q, b"t2").unwrap();
+        assert_eq!(
+            fs::metadata(&q).unwrap().permissions().mode() & 0o777,
+            0o600
         );
     }
 

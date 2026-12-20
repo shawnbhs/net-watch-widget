@@ -254,6 +254,18 @@ fn swallow_down(_: &MouseDownEvent, _: &mut Window, app: &mut App) {
     app.stop_propagation();
 }
 
+/// Hover tooltip of a strip ring, exactly what `ring_el` hands to `Ring`
+/// (Ring.jsx:43-46 `title`; App.jsx:1815-1846 supplies label/note/reset/stale).
+pub fn ring_tip(r: &RingSpec) -> String {
+    nw_ui_kit::ring_title(
+        &r.label,
+        r.value,
+        r.note.as_deref(),
+        r.stale,
+        r.reset.as_deref(),
+    )
+}
+
 fn ring_el(r: RingSpec) -> Ring {
     let mut ring = Ring::new(SharedString::from(r.id), r.label, r.value)
         .thin(r.thin)

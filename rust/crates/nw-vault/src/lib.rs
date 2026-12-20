@@ -67,43 +67,10 @@ pub trait SecretStore: Send + Sync {
     ) -> Result<(), StoreError>;
 }
 
-/// Atomic write; on unix the temp file is created 0600 so the vault is owner-only from the first
-/// byte (task A5). Windows keeps `nw_core::atomic_write` unchanged.
-#[cfg(not(unix))]
+/// Atomic owner-only write (random tmp + `create_new`, 0600 on unix, owner-only protected DACL
+/// on Windows) — shared with nw-secrets (wave 5C C3, B14 #2 #3).
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    nw_core::atomic_write(path, bytes)
-}
-
-#[cfg(unix)]
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let res = (|| {
-        // A stale temp may carry looser permissions; start clean so mode(0o600) applies.
-        let _ = fs::remove_file(&tmp);
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.flush()?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, path)
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return res;
-    }
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    Ok(())
+    nw_secrets::write_atomic_private(path, bytes)
 }
 
 /// Plaintext store: the branch aiaccounts.py:259-263 / 372-394 takes when

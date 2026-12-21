@@ -715,3 +715,65 @@ fn gate_is_shareable_across_threads() {
     }
     assert_eq!(g.egress_verdict().generation, Some(8));
 }
+
+// ---------------------------------------------------------- trace watch
+
+fn step(f: &FakeFetch, loc: Option<&str>, last: &mut Option<String>) -> Option<String> {
+    f.set(TRACE_URLS[0], loc.map(trace).as_deref());
+    f.set(TRACE_URLS[1], None);
+    trace_watch_step(f, last)
+}
+
+#[test]
+fn trace_watch_step_rules() {
+    let f = FakeFetch::default();
+    let mut last = None;
+    assert_eq!(step(&f, Some("DE"), &mut last), None); // baseline
+    assert_eq!(step(&f, Some("DE"), &mut last), None); // same
+    assert_eq!(step(&f, None, &mut last), None); // fetch failure
+    assert_eq!(step(&f, Some("US"), &mut last), Some("US".into()));
+    assert_eq!(step(&f, Some("IR"), &mut last), Some("IR".into()));
+    assert_eq!(step(&f, Some("IR"), &mut last), Some("IR".into())); // IR always
+    assert_eq!(step(&f, Some(""), &mut last), None); // invalid
+    assert_eq!(last.as_deref(), Some("IR"));
+    let mut first = None;
+    assert_eq!(step(&f, Some("ir"), &mut first), Some("IR".into()));
+}
+
+#[test]
+fn trace_watch_falls_back_to_second_url() {
+    let f = FakeFetch::default();
+    f.set(TRACE_URLS[0], None);
+    f.set(TRACE_URLS[1], Some(&trace("NL")));
+    let mut last = Some("DE".to_string());
+    assert_eq!(trace_watch_step(&f, &mut last), Some("NL".into()));
+}
+
+#[test]
+fn spawn_trace_watch_revokes_before_notify() {
+    use std::sync::atomic::AtomicBool;
+    let (g, _gf, _c) = gate(Some("DE"), 100.0);
+    let g = Arc::new(g);
+    g.set_egress("1.2.3.4", "DE");
+    let gen0 = g.egress_verdict().generation;
+    let f = FakeFetch::both(Some(&trace("IR")));
+    let stop = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
+    let (g2, seen2, stop2) = (g.clone(), seen.clone(), stop.clone());
+    let h = spawn_trace_watch(
+        g.clone(),
+        Box::new(f),
+        Arc::new({
+            let s = stop.clone();
+            move || s.load(Ordering::SeqCst)
+        }),
+        Arc::new(move |cc| {
+            let revoked = g2.egress_verdict().generation != gen0;
+            seen2.lock().unwrap().push((cc.into(), revoked));
+            stop2.store(true, Ordering::SeqCst);
+        }),
+    )
+    .unwrap();
+    h.join().unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![("IR".to_string(), true)]);
+}

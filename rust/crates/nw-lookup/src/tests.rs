@@ -489,7 +489,7 @@ fn checks_flow_and_shapes() {
     let m = checks_once(&f, &Geo, "1.2.3.4", "100ms", 2, || vec!["8.8.8.8".into()]);
     assert_eq!(
         serde_json::to_value(&m).unwrap(),
-        json!({"asn": "AS1", "isp": "OrgCo", "proxy": true, "hosting": false, "host": "Berlin",
+        json!({"asn": "AS1", "isp": "OrgCo", "proxy": true, "hosting": false, "host": "",
                "dns": ["8.8.8.8 [US] United States"], "dns_leak": true, "score": 100 - 8 - 8 - 15})
     );
     // ip-api failed -> failed, and dns_servers never runs.

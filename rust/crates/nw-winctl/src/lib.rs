@@ -6,6 +6,8 @@
 //! stub keeps the crate compiling elsewhere. Nothing here panics: a failed
 //! call returns `false` / `None` / an empty list.
 
+mod deferred;
+
 use std::time::{Duration, Instant};
 
 use nw_shelllogic::geometry::{Display, Point, Rect};
@@ -95,6 +97,43 @@ pub fn is_minimized(hwnd: Hwnd) -> bool {
 /// window exists; `false` when already set (e.g. by the manifest) or refused.
 pub fn enable_per_monitor_dpi() -> bool {
     sys::enable_per_monitor_dpi()
+}
+
+// ── deferred (re-entrancy-safe) variants ────────────────────────────────────
+// Use these from inside a gpui App borrow. They return at once; a worker thread
+// performs the Win32 call, so WM_MOVE/WM_SIZE reach gpui's wndproc only when
+// the UI thread pumps messages. Per-hwnd order kept; same-kind ops coalesce
+// (latest wins). Without a worker (spawn failed) they run directly.
+
+fn post(op: deferred::Op) {
+    match deferred::global() {
+        Some(w) => w.post(op),
+        None => deferred::Sink::apply(&mut deferred::RealSink, op),
+    }
+}
+/// Deferred [`set_rect`].
+pub fn post_rect(hwnd: Hwnd, r: Rect) {
+    post(deferred::Op::Rect(hwnd, r));
+}
+/// Deferred [`show_no_activate`].
+pub fn post_show_no_activate(hwnd: Hwnd) {
+    post(deferred::Op::Show(hwnd, true));
+}
+/// Deferred [`hide`].
+pub fn post_hide(hwnd: Hwnd) {
+    post(deferred::Op::Show(hwnd, false));
+}
+/// Deferred [`reassert_topmost`].
+pub fn post_topmost(hwnd: Hwnd) {
+    post(deferred::Op::Topmost(hwnd));
+}
+/// Deferred [`apply_widget_style`] + [`rounded_corners`]`(true)`.
+pub fn post_widget_style(hwnd: Hwnd) {
+    post(deferred::Op::Style(hwnd));
+}
+/// Deferred [`set_click_through`].
+pub fn post_click_through(hwnd: Hwnd, on: bool) {
+    post(deferred::Op::ClickThrough(hwnd, on));
 }
 
 // ── pure logic (tested on every platform) ───────────────────────────────────

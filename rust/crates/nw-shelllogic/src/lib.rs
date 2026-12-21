@@ -19,13 +19,13 @@ pub mod timing {
     /// Move-event coalescing window (main.js:684).
     pub const MOVE_COALESCE_MS: u64 = 16;
     /// Frost comes back once a hand-drag has been still this long (main.js:713-719).
-    pub const MOVE_IDLE_MS: u64 = 140;
+    pub const MOVE_IDLE_MS: u64 = 80;
     /// Win+D minimise self-heal delay (main.js:161-166).
     pub const MINIMIZE_HEAL_MS: u64 = 300;
     /// Resize dead-band check delay (main.js:1562).
-    pub const RESIZE_CHECK_MS: u64 = 400;
+    pub const RESIZE_CHECK_MS: u64 = 120;
     /// Display-change debounce before `relocate` (main.js:1739).
-    pub const RELOCATE_DEBOUNCE_MS: u64 = 800;
+    pub const RELOCATE_DEBOUNCE_MS: u64 = 250;
     /// Life tick: day-log check + fullscreen silence watchdog (main.js:1848-1851).
     pub const LIFE_TICK_MS: u64 = 3000;
     /// No `fg` report for this long while hidden forces a show (main.js:1768, 1850).

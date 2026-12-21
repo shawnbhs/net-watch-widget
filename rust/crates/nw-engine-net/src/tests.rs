@@ -32,6 +32,7 @@ struct Fake {
     toggle_busy: Mutex<bool>,
     fg_seen: Mutex<Vec<isize>>,
     fg_on: Mutex<bool>,
+    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 fn lk(ip: &str, ip2: &str) -> Lookups {
@@ -153,6 +154,19 @@ impl Effects for Fake {
     fn round_corners(&self, hwnd: isize) -> bool {
         self.rounded.lock().push(hwnd);
         *self.round_ok.lock()
+    }
+    fn ping_fast(&self, host: &str) -> Option<u32> {
+        (host == "192.0.2.100").then_some(7)
+    }
+    fn local_ip(&self) -> String {
+        "192.0.2.10".into()
+    }
+    fn gateway(&self) -> String {
+        "192.0.2.1".into()
+    }
+    fn start_watchers(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Box<dyn std::any::Any + Send> {
+        *self.wake.lock() = Some(wake);
+        Box::new(())
     }
 }
 
@@ -443,12 +457,14 @@ fn spawned_engine_runs_every_loop_and_stops_cleanly() {
     ));
     let mut seen = std::collections::BTreeSet::new();
     let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(5) && seen.len() < 7 {
+    while t.elapsed() < Duration::from_secs(5) && seen.len() < 8 {
         if let Some(m) = ui.recv_timeout(Duration::from_millis(200)) {
             seen.insert(m["t"].as_str().unwrap_or("").to_string());
         }
     }
-    for k in ["net", "tehran", "hw", "tz", "netstate", "fg", "checks"] {
+    for k in [
+        "net", "tehran", "hw", "tz", "netstate", "fg", "checks", "fast",
+    ] {
         assert!(seen.contains(k), "missing {k}: {seen:?}");
     }
     assert_eq!(shared.snap().tz, "Iran Standard Time");
@@ -514,4 +530,36 @@ mod unix_route {
         assert!(out.is_some_and(|o| o.ok));
         assert!(fake.0.lock().iter().any(|c| c == "nmcli networking off"));
     }
+}
+
+#[test]
+fn fast_loop_emits_fast_message_every_500ms() {
+    let (inner, _fake, ui) = rig();
+    let me = inner.clone();
+    let h = std::thread::spawn(move || me.fast_loop());
+    let m = recv(&ui);
+    assert_eq!(
+        m,
+        json!({"t":"fast","ping1":"7 ms","ping1_ms":7,"ping2":"?","ping2_ms":null,
+               "local":"192.0.2.10","gw":"192.0.2.1"})
+    );
+    let _ = recv(&ui); // a second one follows
+    inner.shared.stop.set();
+    let _ = h.join();
+}
+
+#[test]
+fn watcher_callback_wakes_the_net_cycle() {
+    let (inner, fake, _ui) = rig();
+    let me = inner.clone();
+    let h = std::thread::spawn(move || me.watch_loop());
+    wait_for(|| fake.wake.lock().is_some());
+    assert!(!inner.shared.refresh_now.is_set());
+    let w = fake.wake.lock().clone();
+    if let Some(w) = w {
+        w();
+    }
+    assert!(inner.shared.refresh_now.is_set());
+    inner.shared.stop.set();
+    let _ = h.join();
 }

@@ -321,6 +321,37 @@ struct State {
     dead_fp: HashMap<String, String>,
 }
 
+/// Last-line guard on EVERY vendor request (poll, usage, billing, token
+/// refresh, keepalive): while the egress is Iranian or revoked nothing is
+/// handed to the transport at all.
+struct GatedHttp {
+    inner: Arc<dyn AiHttp>,
+    geo: Arc<GeoGate>,
+}
+
+impl AiHttp for GatedHttp {
+    fn request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        timeout_s: f64,
+    ) -> nw_providers::HttpReply {
+        if egress_closed(&self.geo) {
+            return nw_providers::HttpReply::offline("geo_blocked");
+        }
+        self.inner.request(method, url, headers, body, timeout_s)
+    }
+}
+
+/// Iranian current IP, or an egress that was observed/revoked and is not OK.
+/// (No observation yet is left to the transport, which denies it.)
+fn egress_closed(geo: &GeoGate) -> bool {
+    let e = geo.egress_verdict();
+    e.iran || (e.generation.is_some() && !e.ok)
+}
+
 /// The effects and process-wide state core.py kept in module globals.
 pub struct Core {
     pub fx: Arc<dyn Fx>,
@@ -358,7 +389,10 @@ impl Core {
     pub fn new(d: CoreDeps) -> Self {
         Self {
             fx: d.fx,
-            http: d.http,
+            http: Arc::new(GatedHttp {
+                inner: d.http,
+                geo: d.geo.clone(),
+            }),
             geo: d.geo,
             policy: d.policy,
             vault: d.vault,
@@ -373,6 +407,17 @@ impl Core {
 
     fn now(&self) -> f64 {
         self.fx.now()
+    }
+
+    /// True while no vendor request may be sent (Iranian / revoked egress).
+    pub fn egress_closed(&self) -> bool {
+        egress_closed(&self.geo)
+    }
+
+    /// Strictly OK: observed, verdict ok, not Iranian, latch clear.
+    pub fn egress_open(&self) -> bool {
+        let e = self.geo.egress_verdict();
+        e.generation.is_some() && e.ok && !e.iran && !e.blocked
     }
 
     fn trip(&self, reason: &str) {
@@ -1096,6 +1141,9 @@ impl Core {
                 rows.push(self.account_poll(&a, lead));
                 continue;
             }
+            if self.egress_closed() {
+                break;
+            }
             let key = nw_policy::key(&pid, a.get("id").and_then(Value::as_str));
             let a = self.adopt_cli_cred(a);
             self.note_dead(&key, a.get("cred"));
@@ -1128,6 +1176,9 @@ impl Core {
             if requested > 0 && self.spacing > 0.0 {
                 self.fx.sleep(self.spacing);
             }
+            if self.egress_closed() {
+                break;
+            }
             requested += 1;
             let row = self.account_poll(&a, lead);
             self.record_outcome(&key, &pid, &row);
@@ -1145,6 +1196,9 @@ impl Core {
         let mut out: HashMap<&str, Value> = HashMap::new();
         let mut requested = 0u32;
         for pid in pids {
+            if self.egress_closed() {
+                break;
+            }
             let key = nw_policy::key(pid, None);
             let dead_known = self.st.lock().dead_fp.contains_key(&key);
             if dead_known || self.policy.hold_left(&key, Some(self.now())) > 0.0 {
@@ -1165,6 +1219,9 @@ impl Core {
             }
             if requested > 0 && self.spacing > 0.0 {
                 self.fx.sleep(self.spacing);
+            }
+            if self.egress_closed() {
+                break;
             }
             requested += 1;
             let result = if pid == "claude" {
@@ -1823,7 +1880,7 @@ impl Core {
     /// the current egress), latch respected, vault first, else legacy files.
     pub fn keepalive_once(&self, ip: Option<&str>, cc: Option<&str>) {
         let (ok, _, _) = self.geo.verdict(ip, cc, false);
-        if !ok || self.geo.latch().0 {
+        if !ok || self.geo.latch().0 || self.egress_closed() {
             return;
         }
         if self.vault_keepalive(AI_REFRESH_LEAD) {
@@ -1844,6 +1901,9 @@ impl Core {
         }
         let now = self.now();
         for a in accts {
+            if self.egress_closed() {
+                break;
+            }
             let pid = sget(&a, "provider").to_string();
             if !self.provider_is_live(&pid) {
                 continue;

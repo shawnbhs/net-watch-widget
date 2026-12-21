@@ -114,6 +114,10 @@ pub struct AppView {
     backdrop: bool,
     focus: FocusHandle,
     sh: Option<Shell>,
+    ppi: nw_ppi::Ppi,
+    /// Physical-size zoom for the monitor under the window (W10); effective
+    /// zoom = `st.scale * ppi_zoom`.
+    ppi_zoom: f64,
 }
 
 /// Win32 shell state; `None` in shot mode (no HWND games while capturing).
@@ -127,7 +131,7 @@ struct Shell {
     fs_enabled: bool,
     fs_hidden: bool,
     drag: Option<plan::Drag>,
-    suppress_until: Option<Instant>,
+    swallow: plan::Swallow,
     moved_at: Instant,
     relocate_at: Option<Instant>,
     resize_check: Option<(Instant, i32, i32, bool)>,
@@ -179,12 +183,11 @@ fn set_rects_later(hwnd: Hwnd, rects: Vec<Rect>, cx: &mut Context<AppView>) {
     if rects.is_empty() {
         return;
     }
-    cx.spawn(async move |_, _| {
-        for r in rects {
-            nw_winctl::set_rect(hwnd, r);
-        }
-    })
-    .detach();
+    // Worker-thread Win32 call: never re-enters gpui's wndproc inside an App borrow.
+    let _ = cx;
+    for r in rects {
+        nw_winctl::post_rect(hwnd, r);
+    }
 }
 
 fn hwnd_of(window: &Window) -> Option<Hwnd> {
@@ -223,6 +226,54 @@ impl AppView {
             backdrop: false,
             focus,
             sh: None,
+            ppi: {
+                let p = nw_ppi::Ppi::native();
+                p.start();
+                p
+            },
+            ppi_zoom: 1.0,
+        }
+    }
+
+    fn eff_zoom(&self) -> f32 {
+        (self.st.scale * self.ppi_zoom) as f32
+    }
+
+    /// Same physical widget size on every monitor; cheap cache lookup, safe
+    /// to call each frame so dragging across monitors / a late probe rescales.
+    fn recompute_ppi_zoom(&mut self) -> bool {
+        let Some(sh) = &self.sh else { return false };
+        let wr = nw_winctl::window_rect(sh.hwnd).unwrap_or_default();
+        let rect = nw_ppi::DeviceRect {
+            x: wr.x,
+            y: wr.y,
+            w: wr.width,
+            h: wr.height,
+        };
+        let ppi = self.ppi.ppi_for(rect);
+        let dpi = nw_winctl::scale_for(sh.hwnd);
+        let origin = nw_winctl::displays()
+            .iter()
+            .find(|d| d.primary)
+            .map_or((0, 0), |d| (d.bounds.x, d.bounds.y));
+        let bias = nw_ppi::bias_for(
+            nw_ppi::is_primary(rect, origin),
+            std::env::var("WIDGET_SCALE_PRIMARY").ok().as_deref(),
+            std::env::var("WIDGET_SCALE_SECONDARY").ok().as_deref(),
+        );
+        let z = nw_ppi::target_scale(ppi, dpi, bias);
+        if (z - self.ppi_zoom).abs() > 1e-6 {
+            self.ppi_zoom = z;
+            set_zoom(self.eff_zoom());
+            return true;
+        }
+        false
+    }
+
+    /// Keep the UI's continuous mini-bar position in step with the shell.
+    fn sync_along(&mut self) {
+        if let Some(sh) = &self.sh {
+            self.st.along = sh.state.along_f;
         }
     }
 
@@ -238,9 +289,9 @@ impl AppView {
         if let Some(h) = &self.host {
             h.set_widget_hwnd(hwnd);
         }
-        nw_winctl::apply_widget_style(hwnd);
-        nw_winctl::rounded_corners(hwnd, true);
-        nw_winctl::set_rect(hwnd, bounds);
+        // Style before rect: the queue keeps call order.
+        nw_winctl::post_widget_style(hwnd);
+        nw_winctl::post_rect(hwnd, bounds);
         let now = Instant::now();
         self.sh = Some(Shell {
             hwnd,
@@ -252,7 +303,7 @@ impl AppView {
             fs_enabled,
             fs_hidden: false,
             drag: None,
-            suppress_until: None,
+            swallow: plan::Swallow::default(),
             moved_at: now,
             relocate_at: None,
             resize_check: None,
@@ -330,6 +381,8 @@ impl AppView {
         self.overlay.sync(&self.pets, cx);
         if self.sh.is_some() {
             dirty |= self.shell_tick(fg, cx);
+            dirty |= self.recompute_ppi_zoom();
+            self.sync_along();
         }
         dirty
     }
@@ -362,8 +415,8 @@ impl AppView {
         let mut unhide = false;
         if sh.show_rx.as_ref().is_some_and(|r| r.try_recv().is_ok()) {
             sh.gate = sh.gate.forced_show();
-            nw_winctl::show_no_activate(hwnd);
-            nw_winctl::reassert_topmost(hwnd);
+            nw_winctl::post_show_no_activate(hwnd);
+            nw_winctl::post_topmost(hwnd);
             unhide = true;
         }
 
@@ -378,15 +431,15 @@ impl AppView {
             }
             match step.action {
                 Some(GateAction::Hide) => {
-                    nw_winctl::hide(hwnd);
+                    nw_winctl::post_hide(hwnd);
                     hide = Some(true);
                 }
                 Some(GateAction::Show) => {
-                    nw_winctl::show_no_activate(hwnd);
+                    nw_winctl::post_show_no_activate(hwnd);
                     hide = Some(false);
                 }
                 Some(GateAction::Raise) => {
-                    nw_winctl::reassert_topmost(hwnd);
+                    nw_winctl::post_topmost(hwnd);
                 }
                 None => {}
             }
@@ -440,7 +493,7 @@ impl AppView {
             sh.screen_cards = screen;
             sh.panes.sync(&sh.screen_cards);
             self.overlay.set_platforms(&sh.screen_cards);
-            let z = self.st.scale.max(0.01);
+            let z = (self.st.scale * self.ppi_zoom).max(0.01);
             let rects: Vec<PaneRect> = sh
                 .raw_cards
                 .iter()
@@ -469,13 +522,13 @@ impl AppView {
                 && plan::pass_through(c, wr, &sh.screen_cards);
             if on != sh.thru {
                 sh.thru = on;
-                nw_winctl::set_click_through(hwnd, on);
+                nw_winctl::post_click_through(hwnd, on);
             }
         }
 
         if inst >= sh.topmost_at && !sh.fs_hidden {
             sh.topmost_at = inst + Duration::from_secs(5);
-            nw_winctl::reassert_topmost(hwnd);
+            nw_winctl::post_topmost(hwnd);
         }
 
         // Display change: debounced relocate (main.js:1739).
@@ -536,7 +589,7 @@ impl AppView {
                     self.last_size = (0.0, 0.0);
                     cx.notify();
                 }
-                Follow::Restore => nw_winctl::show_no_activate(hwnd),
+                Follow::Restore => nw_winctl::post_show_no_activate(hwnd),
                 Follow::CheckDisplay => {
                     let wr = io.window_rect();
                     if sh.state.check_display(wr, &io.displays()).is_some() {
@@ -583,23 +636,19 @@ impl AppView {
             return;
         }
         // The click that ends a drag must not toggle anything (App.jsx).
-        sh.suppress_until = Some(Instant::now() + Duration::from_millis(300));
+        sh.swallow.arm(now_ms() as i64);
         let wr = nw_winctl::window_rect(sh.hwnd).unwrap_or_default();
         let fx = sh.state.drag_end(wr, &nw_winctl::displays());
         self.run_fx(fx, cx);
     }
 
     fn act(&mut self, a: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if plan::suppressed_after_drag(&a)
-            && self
-                .sh
-                .as_ref()
-                .and_then(|s| s.suppress_until)
-                .is_some_and(|t| Instant::now() < t)
+        let now = now_ms();
+        if let Some(sh) = self.sh.as_mut()
+            && sh.swallow.swallows(&a, now as i64)
         {
             return;
         }
-        let now = now_ms();
         let cmd = self.st.reduce_action(&a, now);
         if let (Some(c), Some(h)) = (cmd, &self.host) {
             h.ui.send(c);
@@ -607,11 +656,14 @@ impl AppView {
         match plan::side_effect(&a, &self.st) {
             Side::None | Side::Relayout => {}
             Side::StartDrag => match (self.sh.as_mut(), nw_winctl::cursor_pos()) {
-                (Some(sh), Some(c)) => sh.drag = Some(plan::Drag::new(c, self.st.mode)),
+                (Some(sh), Some(c)) => {
+                    sh.swallow.disarm();
+                    sh.drag = Some(plan::Drag::new(c, self.st.mode));
+                }
                 _ => window.start_window_move(),
             },
             Side::Scale(save) => {
-                set_zoom(self.st.scale as f32);
+                set_zoom(self.eff_zoom());
                 if let Some(v) = save {
                     if let Some(h) = &self.host {
                         h.ui.send(json!({"cmd": "scale", "value": v}));
@@ -689,7 +741,10 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
-        set_zoom(self.st.scale as f32);
+        if self.recompute_ppi_zoom() {
+            cx.notify();
+        }
+        set_zoom(self.eff_zoom());
         let t = Theme::of(cx);
         let me = cx.entity().downgrade();
         let me2 = me.clone();
@@ -714,12 +769,13 @@ impl Render for AppView {
             let a = d.visible_bounds().size;
             let fit = plan::fit_scale(
                 (f64::from(want.0), f64::from(want.1)),
-                self.st.scale,
+                f64::from(self.eff_zoom()),
                 (
                     f64::from(f32::from(a.width)),
                     f64::from(f32::from(a.height)),
                 ),
             );
+            let fit = fit / self.ppi_zoom;
             if self.st.fit_max != Some(fit) {
                 self.st.fit_max = Some(fit);
                 let c = nw_ui_state::clamp_scale(self.st.scale, Some(fit));
@@ -731,12 +787,18 @@ impl Render for AppView {
         }
         if want.0 > 1.0 && want.1 > 1.0 && want != self.last_size {
             self.last_size = want;
+            log::debug!(
+                "resize want {}x{} logical = {:.0} phys-w",
+                want.0,
+                want.1,
+                plan::to_physical(f64::from(want.0), f64::from(window.scale_factor()))
+            );
             match self.sh.as_mut() {
                 Some(sh) => {
                     sh.pending_resize = Some(plan::resize_msg(
                         f64::from(want.0),
                         f64::from(want.1),
-                        f64::from(window.scale_factor()),
+                        nw_winctl::scale_for(sh.hwnd),
                         self.st.mode == Mode::Mini,
                     ));
                 }
@@ -856,6 +918,7 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
     if let Some((_, start)) = &shell0 {
         st.edge = start.edge;
         st.scale = start.scale;
+        st.along = shell0.as_ref().map_or(st.along, |(s, _)| s.along_f);
         if start.tab {
             st.mode = Mode::Mini;
         }
@@ -910,7 +973,13 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
                     // (idle CPU, B17); the first change snaps back to 50 ms.
                     let mut quiet = 0u32;
                     loop {
-                        let ms = if quiet >= 20 { 150 } else { 50 };
+                        let ms = if quiet < 4 {
+                            16
+                        } else if quiet >= 20 {
+                            150
+                        } else {
+                            50
+                        };
                         cx.background_executor()
                             .timer(Duration::from_millis(ms))
                             .await;

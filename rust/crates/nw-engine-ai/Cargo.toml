@@ -13,6 +13,7 @@ nw-transport.workspace = true
 nw-secrets.workspace = true
 nw-vault.workspace = true
 nw-policy.workspace = true
+nw-uilogic.workspace = true
 nw-providers.workspace = true
 nw-credsources.workspace = true
 nw-login.workspace = true

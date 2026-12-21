@@ -523,8 +523,9 @@ impl Ai {
     }
 
     fn clock12(&self) -> String {
-        let (h, m, s) = self.core.fx.local_hms();
-        nw_core::clock12(h, m, s, false)
+        // Zero-padded like the title (`06:47 am`, nw_uilogic::format).
+        let (h, m, _) = self.core.fx.local_hms();
+        nw_uilogic::format::clock12(h, m)
     }
 
     /// sidecar.py:624-734 `ai_tick` -> (wait, last_manual). `None` wait =
@@ -577,6 +578,13 @@ impl Ai {
         );
         let (rows, claude, codex, requested) = if vault == "accounts" {
             let (rows, requested) = self.core.poll_accounts_due(manual, AI_REFRESH_LEAD);
+            if rows.is_empty() && self.core.egress_closed() {
+                self.emit(
+                    "ai",
+                    vec![("off", json!(true)), ("reason", json!("VPN required"))],
+                );
+                return (Some(90.0), last_manual);
+            }
             if rows.is_empty() {
                 return (Some(self.vault_failed("vault poll failed")), last_manual);
             }
@@ -675,13 +683,21 @@ impl Ai {
 
     /// `_ai_now.wait(secs)` that also returns once `stop` is set (the
     /// Python wait ignored `_STOP`, F2 §7). True = a manual wake.
-    fn wait_ai(&self, secs: f64) -> bool {
+    pub(crate) fn wait_ai(&self, secs: f64) -> bool {
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs_f64(secs.max(0.0));
+        let mut was_open = self.core.egress_open();
         loop {
             if self.shared.stop.is_set() {
                 return self.shared.ai_now.is_set();
             }
+            // Verdict back to OK: end the wait once as a NON-manual wake, so
+            // nw-policy holds/intervals still decide who is due.
+            let open = self.core.egress_open();
+            if open && !was_open {
+                return false;
+            }
+            was_open = open;
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 return self.shared.ai_now.is_set();

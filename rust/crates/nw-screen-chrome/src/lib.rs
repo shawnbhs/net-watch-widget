@@ -150,11 +150,13 @@ pub enum Tone {
 pub struct FooterButton {
     pub key: &'static str,
     pub glyph: FooterGlyph,
-    pub label: &'static str,
+    pub label: String,
     pub action: Action,
     pub active: bool,
     pub spinning: bool,
     pub tone: Option<Tone>,
+    /// Corner dot (update ready).
+    pub dot: bool,
 }
 
 fn button(
@@ -166,11 +168,46 @@ fn button(
     FooterButton {
         key,
         glyph,
-        label,
+        label: label.to_string(),
         action,
         active: false,
         spinning: false,
         tone: None,
+        dot: false,
+    }
+}
+
+/// Update button (C-UPDATE-BTN): tooltip per updater state, busy while
+/// checking/downloading, dot when an update is ready.
+fn update_button(s: &UiState) -> FooterButton {
+    let b = button(
+        "update",
+        FooterGlyph::Update,
+        "Check for updates",
+        Action::UpdateCheckNow,
+    );
+    match s.update.as_ref().map(|v| &v.state) {
+        Some(UpdaterState::Checking) => FooterButton {
+            label: "Checking for updates\u{2026}".into(),
+            spinning: true,
+            ..b
+        },
+        Some(UpdaterState::Downloading { .. }) => FooterButton {
+            label: "Downloading update\u{2026}".into(),
+            spinning: true,
+            ..b
+        },
+        Some(UpdaterState::Available { version, .. }) => FooterButton {
+            label: format!("Update to {version}"),
+            dot: true,
+            ..b
+        },
+        Some(UpdaterState::ReadyToApply) => FooterButton {
+            label: "Restart to update".into(),
+            dot: true,
+            ..b
+        },
+        _ => b,
     }
 }
 
@@ -231,6 +268,7 @@ pub fn footer_buttons(s: &UiState, now_ms: f64) -> Vec<FooterButton> {
                 Action::SetResizeMode(!s.resize_mode),
             )
         },
+        update_button(s),
         button(
             "mini",
             FooterGlyph::Mini,
@@ -456,6 +494,7 @@ pub fn footer(s: &UiState, cx: &Cx, window: &mut Window, app: &mut App) -> AnyEl
     for b in footer_buttons(s, now) {
         let mut btn = IconButton::new(b.key, b.glyph, b.label)
             .active(b.active)
+            .dot(b.dot)
             .spinning(b.spinning)
             .on_click(cx.on(b.action));
         if let Some(tone) = b.tone {
@@ -907,8 +946,8 @@ mod tests {
         );
     }
 
-    fn labels(v: &[FooterButton]) -> Vec<&'static str> {
-        v.iter().map(|b| b.label).collect()
+    fn labels(v: &[FooterButton]) -> Vec<&str> {
+        v.iter().map(|b| b.label.as_str()).collect()
     }
 
     #[test]
@@ -919,6 +958,7 @@ mod tests {
             labels(&b),
             [
                 "Resize",
+                "Check for updates",
                 "Mini bar",
                 "Compact view",
                 "Lock position",
@@ -929,17 +969,17 @@ mod tests {
         );
         assert_eq!(b[0].action, Action::SetResizeMode(true));
         assert!(!b[0].active);
-        assert_eq!(b[1].action, Action::SetMode(Mode::Mini));
-        assert_eq!(b[2].glyph, FooterGlyph::Compact);
-        assert_eq!(b[2].action, Action::SetMode(Mode::Compact));
-        assert_eq!(b[3].glyph, FooterGlyph::Unlock);
-        assert_eq!(b[3].action, Action::SetLocked(true));
-        assert_eq!(b[4].action, Action::Send(json!({"cmd": "net_toggle"})));
-        assert_eq!(b[4].tone, Some(Tone::Good));
-        assert!(!b[4].spinning);
-        assert_eq!(b[5].action, Action::Refresh);
+        assert_eq!(b[2].action, Action::SetMode(Mode::Mini));
+        assert_eq!(b[3].glyph, FooterGlyph::Compact);
+        assert_eq!(b[3].action, Action::SetMode(Mode::Compact));
+        assert_eq!(b[4].glyph, FooterGlyph::Unlock);
+        assert_eq!(b[4].action, Action::SetLocked(true));
+        assert_eq!(b[5].action, Action::Send(json!({"cmd": "net_toggle"})));
+        assert_eq!(b[5].tone, Some(Tone::Good));
         assert!(!b[5].spinning);
-        assert_eq!(b[6].action, Action::Quit);
+        assert_eq!(b[6].action, Action::Refresh);
+        assert!(!b[6].spinning);
+        assert_eq!(b[7].action, Action::Quit);
         assert!(
             b.iter()
                 .filter(|x| x.key != "power")
@@ -956,25 +996,25 @@ mod tests {
         let b = footer_buttons(&s, NOW);
         assert!(b[0].active);
         assert_eq!(b[0].action, Action::SetResizeMode(false));
-        assert_eq!(b[2].label, "Full view");
-        assert_eq!(b[2].glyph, FooterGlyph::Full);
-        assert_eq!(b[2].action, Action::SetMode(Mode::Full));
-        assert_eq!(b[3].label, "Unlock position");
-        assert_eq!(b[3].glyph, FooterGlyph::Lock);
-        assert!(b[3].active);
-        assert_eq!(b[3].action, Action::SetLocked(false));
-        assert!(b[5].spinning);
+        assert_eq!(b[3].label, "Full view");
+        assert_eq!(b[3].glyph, FooterGlyph::Full);
+        assert_eq!(b[3].action, Action::SetMode(Mode::Full));
+        assert_eq!(b[4].label, "Unlock position");
+        assert_eq!(b[4].glyph, FooterGlyph::Lock);
+        assert!(b[4].active);
+        assert_eq!(b[4].action, Action::SetLocked(false));
+        assert!(b[6].spinning);
 
         let busy = footer_buttons(&fx("ai_wait_checks_loading_net_busy"), NOW);
-        assert_eq!(busy[4].label, "Working\u{2026}");
-        assert_eq!(busy[4].tone, Some(Tone::Warn));
-        assert!(busy[4].spinning);
+        assert_eq!(busy[5].label, "Working\u{2026}");
+        assert_eq!(busy[5].tone, Some(Tone::Warn));
+        assert!(busy[5].spinning);
 
         let mut cut = fx("full");
         cut.sc.netstate = json!({"up": false, "busy": false});
         let c = footer_buttons(&cut, NOW);
-        assert_eq!(c[4].label, "Restore network");
-        assert_eq!(c[4].tone, Some(Tone::Bad));
+        assert_eq!(c[5].label, "Restore network");
+        assert_eq!(c[5].tone, Some(Tone::Bad));
     }
 
     #[test]
@@ -984,18 +1024,19 @@ mod tests {
             let out = s.clone().reduce_action(&b.action, NOW);
             match b.key {
                 "power" => assert_eq!(out, Some(json!({"cmd": "net_toggle"}))),
+                "update" => assert_eq!(out, None),
                 "refresh" => assert_eq!(out, Some(json!({"cmd": "refresh"}))),
                 "close" => assert_eq!(out, Some(json!({"cmd": "quit"}))),
                 _ => assert_eq!(out, None, "{}", b.key),
             }
         }
-        let view = footer_buttons(&s, NOW)[2].action.clone();
+        let view = footer_buttons(&s, NOW)[3].action.clone();
         s.reduce_action(&view, NOW);
         assert_eq!(s.mode, Mode::Compact);
-        let view = footer_buttons(&s, NOW)[2].action.clone();
+        let view = footer_buttons(&s, NOW)[3].action.clone();
         s.reduce_action(&view, NOW);
         assert_eq!(s.mode, Mode::Full);
-        let lock = footer_buttons(&s, NOW)[3].action.clone();
+        let lock = footer_buttons(&s, NOW)[4].action.clone();
         s.reduce_action(&lock, NOW);
         assert!(s.locked);
         let resize = footer_buttons(&s, NOW)[0].action.clone();
@@ -1049,6 +1090,32 @@ mod tests {
         s.update = Some(v(UpdaterState::Idle, Some("retrying")));
         assert_eq!(download_link(&s), None);
         assert_eq!(update_card(&s), None);
+    }
+
+    #[test]
+    fn update_button_states() {
+        let upd = |s: &UiState| footer_buttons(s, NOW)[1].clone();
+        let mut s = fx("full");
+        let b = upd(&s);
+        assert_eq!((b.key, b.glyph), ("update", FooterGlyph::Update));
+        assert_eq!(b.label, "Check for updates");
+        assert_eq!(b.action, Action::UpdateCheckNow);
+        assert!(!b.spinning && !b.dot);
+        let mut set = |st| {
+            s.update = Some(nw_updater::View {
+                state: st,
+                note: None,
+            });
+            upd(&s)
+        };
+        assert!(set(UpdaterState::Checking).spinning);
+        assert!(set(UpdaterState::Downloading { pct: 3 }).spinning);
+        let a = set(UpdaterState::Available {
+            version: "0.2.0".into(),
+            notes: String::new(),
+        });
+        assert_eq!((a.label.as_str(), a.dot), ("Update to 0.2.0", true));
+        assert!(set(UpdaterState::ReadyToApply).dot);
     }
 
     #[test]

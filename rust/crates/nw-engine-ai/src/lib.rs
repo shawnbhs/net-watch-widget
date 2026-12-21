@@ -19,6 +19,8 @@ pub mod side;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_w6;
 
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;

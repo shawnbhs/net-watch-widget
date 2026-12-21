@@ -23,11 +23,11 @@ use crate::core::{AI_REFRESH_LEAD, Core, CoreDeps, billing_identity, has_reading
 use crate::fx::{Discovery, Fx, FxClock, LoginPort, ProvIdentity, SharedStore};
 use crate::side::{Ai, LoginBridge, capture_identity};
 
-const T0: f64 = 2_000_000_000.0; // 2033-05-18T03:33:20Z
+pub(crate) const T0: f64 = 2_000_000_000.0; // 2033-05-18T03:33:20Z
 
 // ------------------------------------------------------------ fakes
 
-struct FakeFx {
+pub(crate) struct FakeFx {
     now: Mutex<f64>,
     sleeps: Mutex<Vec<f64>>,
     writes: AtomicUsize,
@@ -52,19 +52,23 @@ impl Fx for FakeFx {
     }
 }
 
+pub(crate) type CallHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// (method, url, headers) of one request.
 type Call = (String, String, Vec<(String, String)>);
 
 #[derive(Default)]
-struct FakeHttp {
+pub(crate) struct FakeHttp {
     routes: Mutex<Vec<(String, VecDeque<HttpReply>)>>,
     calls: Mutex<Vec<Call>>,
+    /// Test hook run after each recorded call (wave 6: flip egress mid-round).
+    pub(crate) on_call: Mutex<Option<CallHook>>,
 }
 impl FakeHttp {
-    fn route(&self, prefix: &str, replies: Vec<HttpReply>) {
+    pub(crate) fn route(&self, prefix: &str, replies: Vec<HttpReply>) {
         self.routes.lock().push((prefix.into(), replies.into()));
     }
-    fn count(&self, prefix: &str) -> usize {
+    pub(crate) fn count(&self, prefix: &str) -> usize {
         self.calls
             .lock()
             .iter()
@@ -96,6 +100,10 @@ impl AiHttp for FakeHttp {
         self.calls
             .lock()
             .push((method.into(), url.into(), headers.to_vec()));
+        let hook = self.on_call.lock().clone();
+        if let Some(h) = hook {
+            h(url);
+        }
         let mut routes = self.routes.lock();
         for (p, q) in routes.iter_mut() {
             if url.starts_with(p.as_str()) {
@@ -111,9 +119,9 @@ impl AiHttp for FakeHttp {
     }
 }
 
-struct FakeTrace {
+pub(crate) struct FakeTrace {
     queue: Mutex<VecDeque<Option<String>>>,
-    default: Mutex<Option<String>>,
+    pub(crate) default: Mutex<Option<String>>,
 }
 impl TraceFetch for FakeTrace {
     fn fetch(&self, _url: &str, _t: u64) -> Option<String> {
@@ -125,7 +133,7 @@ impl TraceFetch for FakeTrace {
         loc.map(|l| format!("fl=1\nloc={l}\n"))
     }
 }
-struct TraceRef(Arc<FakeTrace>);
+pub(crate) struct TraceRef(pub(crate) Arc<FakeTrace>);
 impl TraceFetch for TraceRef {
     fn fetch(&self, url: &str, t: u64) -> Option<String> {
         self.0.fetch(url, t)
@@ -133,7 +141,7 @@ impl TraceFetch for TraceRef {
 }
 
 #[derive(Default)]
-struct FakeStore {
+pub(crate) struct FakeStore {
     unreadable: AtomicBool,
     fail_write: AtomicBool,
     refuse_write: AtomicBool,
@@ -177,7 +185,7 @@ impl CliSource for FakeCli {
 }
 
 #[derive(Default)]
-struct FakeLogin {
+pub(crate) struct FakeLogin {
     calls: Mutex<Vec<String>>,
 }
 impl LoginPort for FakeLogin {
@@ -235,17 +243,17 @@ fn jwt(exp: f64, tag: &str) -> String {
     format!("hdr.{p}.SECRET-SIG-{tag}")
 }
 
-fn claude_cred(exp: f64, refresh: &str) -> Value {
+pub(crate) fn claude_cred(exp: f64, refresh: &str) -> Value {
     json!({"claudeAiOauth": {"accessToken": "SECRET-A-claude", "refreshToken": refresh,
         "expiresAt": (exp * 1000.0) as i64, "scopes": ["user:profile"], "subscriptionType": "max"}})
 }
 
-fn codex_cred(acct: &str, exp: f64, refresh: &str) -> Value {
+pub(crate) fn codex_cred(acct: &str, exp: f64, refresh: &str) -> Value {
     json!({"tokens": {"access_token": jwt(exp, acct), "refresh_token": refresh,
         "account_id": acct}})
 }
 
-fn claude_usage(session: i64, week: i64) -> HttpReply {
+pub(crate) fn claude_usage(session: i64, week: i64) -> HttpReply {
     HttpReply::json(
         200,
         json!({"five_hour": {"utilization": session, "resets_at": "2033-05-18T05:33:20Z"},
@@ -255,17 +263,17 @@ fn claude_usage(session: i64, week: i64) -> HttpReply {
 
 // ------------------------------------------------------------ harness
 
-struct H {
-    dir: tempfile::TempDir,
-    fx: Arc<FakeFx>,
-    http: Arc<FakeHttp>,
-    trace: Arc<FakeTrace>,
-    store: Arc<FakeStore>,
-    core: Arc<Core>,
-    ai: Arc<Ai>,
-    login: Arc<FakeLogin>,
-    ui: UiSide,
-    seen: Mutex<Vec<Value>>,
+pub(crate) struct H {
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) fx: Arc<FakeFx>,
+    pub(crate) http: Arc<FakeHttp>,
+    pub(crate) trace: Arc<FakeTrace>,
+    pub(crate) store: Arc<FakeStore>,
+    pub(crate) core: Arc<Core>,
+    pub(crate) ai: Arc<Ai>,
+    pub(crate) login: Arc<FakeLogin>,
+    pub(crate) ui: UiSide,
+    pub(crate) seen: Mutex<Vec<Value>>,
 }
 
 impl Drop for H {
@@ -302,7 +310,7 @@ impl Default for Opts {
 }
 
 impl H {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with(Opts::default())
     }
     fn with(o: Opts) -> Self {
@@ -384,15 +392,15 @@ impl H {
             seen: Mutex::new(Vec::new()),
         }
     }
-    fn msgs(&self) -> Vec<Value> {
+    pub(crate) fn msgs(&self) -> Vec<Value> {
         let m = self.ui.drain();
         self.seen.lock().extend(m.iter().cloned());
         m
     }
-    fn set_now(&self, t: f64) {
+    pub(crate) fn set_now(&self, t: f64) {
         *self.fx.now.lock() = t;
     }
-    fn add(&self, pid: &str, label: &str, cred: Value, path: Option<&str>) -> String {
+    pub(crate) fn add(&self, pid: &str, label: &str, cred: Value, path: Option<&str>) -> String {
         let v = self.core.vault.as_ref().expect("vault");
         let a = v
             .add_account(pid, label, cred, "manual", path)
@@ -415,7 +423,7 @@ impl H {
         n.ip = Some(ip.into());
         n.code = code.into();
     }
-    fn key(&self, pid: &str, id: &str) -> String {
+    pub(crate) fn key(&self, pid: &str, id: &str) -> String {
         nw_policy::key(pid, Some(id))
     }
 }
@@ -585,7 +593,7 @@ fn tick_vault_accounts_reading_payload_and_cache() {
     let r = &ms[1];
     assert_eq!(r["stale"], json!(false));
     assert_eq!(r["age"], json!(0));
-    assert_eq!(r["polled_at"], json!("1:30 pm"));
+    assert_eq!(r["polled_at"], json!("01:30 pm"));
     assert_eq!(r["retry"], json!(0));
     // core.py:4830 legacy keys; the row usage is already relative, so
     // `_until` blanks the card resets (source quirk, ported as is).
@@ -2067,4 +2075,80 @@ fn capture_identity_staples_only_account_uuid() {
         "never stores the email"
     );
     assert_eq!(capture_identity("codex", cred.clone(), None), cred);
+}
+
+// ============================================================ wave 6: egress cut-off
+
+pub(crate) fn open_egress(h: &H) {
+    h.ai.shared.geo.set_egress("8.8.8.8", "DE");
+    let _ = h.ai.shared.geo.verdict(Some("8.8.8.8"), Some("DE"), true);
+}
+
+#[test]
+fn revoked_egress_sends_no_vendor_request() {
+    let h = H::new();
+    h.ai.shared.geo.revoke_egress();
+    let r = h
+        .core
+        .http
+        .request("GET", "https://api.anthropic.com/x", &[], None, 5.0);
+    assert_eq!((r.status, r.raw.as_str()), (0, "geo_blocked"));
+    assert_eq!(h.http.count(""), 0, "nothing reached the transport");
+}
+
+#[test]
+fn iranian_egress_sends_no_vendor_request() {
+    let h = H::new();
+    h.ai.shared.geo.set_egress("2.57.3.1", "IR");
+    assert!(h.core.egress_closed());
+    let r = h
+        .core
+        .http
+        .request("GET", "https://api.openai.com/x", &[], None, 5.0);
+    assert_eq!(r.raw, "geo_blocked");
+    assert_eq!(h.http.count(""), 0);
+}
+
+#[test]
+fn open_egress_passes_requests_through() {
+    let h = H::new();
+    open_egress(&h);
+    assert!(h.core.egress_open() && !h.core.egress_closed());
+    h.http.route("https://x", vec![HttpReply::text(200, "ok")]);
+    assert_eq!(
+        h.core
+            .http
+            .request("GET", "https://x/a", &[], None, 5.0)
+            .status,
+        200
+    );
+}
+
+#[test]
+fn keepalive_and_poll_stop_when_egress_revoked() {
+    let h = H::new();
+    open_egress(&h);
+    h.ai.shared.geo.revoke_egress();
+    h.core.keepalive_once(Some("8.8.8.8"), Some("DE"));
+    let (_, _, requested) = h.core.poll_legacy(false);
+    assert!(!requested);
+    assert_eq!(h.http.count(""), 0);
+}
+
+#[test]
+fn wake_on_verdict_back_to_ok_is_not_manual() {
+    let h = H::new();
+    h.ai.shared.geo.revoke_egress();
+    let g = h.ai.shared.geo.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        g.set_egress("8.8.8.8", "DE");
+        let _ = g.verdict(Some("8.8.8.8"), Some("DE"), true);
+    });
+    let start = std::time::Instant::now();
+    let manual = h.ai.wait_ai(30.0);
+    t.join().expect("join");
+    assert!(!manual, "wake must not bypass policy intervals");
+    assert!(start.elapsed().as_secs() < 5);
+    assert!(!h.ai.shared.ai_now.is_set());
 }

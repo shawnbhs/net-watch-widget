@@ -67,6 +67,36 @@ trait Effects: Send + Sync {
     fn open_log(&self) -> bool;
     /// `chrome.rounded` (sidecar.py:849-865).
     fn round_corners(&self, hwnd: isize) -> bool;
+    /// W6 C-FAST: ONE echo, RTT ms or `None` (timeout/error).
+    fn ping_fast(&self, host: &str) -> Option<u32>;
+    /// W6 C-FAST: local IPv4 ("?" when unknown).
+    fn local_ip(&self) -> String;
+    /// W6 C-FAST: default gateway ("?" when unknown).
+    fn gateway(&self) -> String;
+    /// W6 C-ROUTE/C-TRACE hook: register watchers that call `wake` on a
+    /// route or egress-country change. The returned guard lives as long as
+    /// the engine (drop unregisters). Default: no watchers.
+    fn start_watchers(&self, _wake: Arc<dyn Fn() + Send + Sync>) -> Box<dyn std::any::Any + Send> {
+        Box::new(())
+    }
+}
+
+/// Fast-loop period (W6 C-FAST).
+const FAST_INTERVAL: f64 = 0.5;
+
+/// `{"t":"fast"}` payload (W6 C-FAST).
+#[derive(Serialize)]
+struct FastMsg {
+    ping1: String,
+    ping1_ms: Option<u32>,
+    ping2: String,
+    ping2_ms: Option<u32>,
+    local: String,
+    gw: String,
+}
+
+fn ms_label(v: Option<u32>) -> String {
+    v.map_or_else(|| "?".into(), |n| format!("{n} ms"))
 }
 
 // ---------------------------------------------------------------- engine
@@ -229,7 +259,28 @@ impl Inner {
         emit_ser(&self.bus, "checks", &m);
     }
 
-    /// sidecar.py:288-308 `hw_loop`.
+    /// W6 C-FAST: 500 ms loop, both pings in parallel (1 echo each).
+    fn fast_loop(self: &Arc<Self>) {
+        while !self.shared.stop.is_set() {
+            let (p1, p2) = std::thread::scope(|s| {
+                let a = s.spawn(|| self.fx.ping_fast(&self.host1));
+                let b = self.fx.ping_fast(&self.host2);
+                (a.join().ok().flatten(), b)
+            });
+            let m = FastMsg {
+                ping1: ms_label(p1),
+                ping1_ms: p1,
+                ping2: ms_label(p2),
+                ping2_ms: p2,
+                local: self.fx.local_ip(),
+                gw: self.fx.gateway(),
+            };
+            emit_ser(&self.bus, "fast", &m);
+            self.shared.stop.wait(FAST_INTERVAL);
+        }
+    }
+
+    /// sidecar.py:288-308 `hw_loop` (every `HW_INTERVAL`).
     fn hw_loop(self: &Arc<Self>) {
         while !self.shared.stop.is_set() {
             match self.fx.hw_sample() {
@@ -237,6 +288,17 @@ impl Inner {
                 Err(e) => self.bus.error("hw", &e),
             }
             self.shared.stop.wait(nw_hw::HW_INTERVAL.as_secs_f64());
+        }
+    }
+
+    /// Hold the watcher guard until stop; route/trace change wakes the 3 s cycle.
+    fn watch_loop(self: &Arc<Self>) {
+        let sh = self.shared.clone();
+        let _guard = self
+            .fx
+            .start_watchers(Arc::new(move || sh.refresh_now.set()));
+        while !self.shared.stop.is_set() {
+            self.shared.stop.wait(0.5);
         }
     }
 
@@ -352,8 +414,10 @@ fn start(
         host1,
         host2,
     });
-    let jobs: [(&str, Job); 5] = [
+    let jobs: [(&str, Job); 7] = [
         ("nw-net", Inner::net_loop),
+        ("nw-fast", Inner::fast_loop),
+        ("nw-watch", Inner::watch_loop),
         ("nw-hw", Inner::hw_loop),
         ("nw-tz", Inner::tz_once),
         ("nw-net-adopt", Inner::net_adopt),
@@ -524,6 +588,19 @@ impl Effects for RealFx {
     fn round_corners(&self, hwnd: isize) -> bool {
         nw_winshell::round_corners(hwnd, false)
     }
+    fn ping_fast(&self, host: &str) -> Option<u32> {
+        nw_netprobe::ping_fast(host, 450)
+    }
+    fn local_ip(&self) -> String {
+        nw_netprobe::local_ip()
+    }
+    fn gateway(&self) -> String {
+        nw_netprobe::gateway()
+    }
+    fn start_watchers(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Box<dyn std::any::Any + Send> {
+        // C-ROUTE: route/interface change wakes the 3 s cycle at once.
+        Box::new(nw_netprobe::watch_route_changes(wake))
+    }
 }
 
 /// The process-wide shared state with the REAL geo gate (Cloudflare trace
@@ -538,6 +615,15 @@ pub fn real_shared() -> Arc<Shared> {
 /// Start every net thread with the real Windows/network effects.
 pub fn spawn_real(cfg: &nw_core::Config, bus: EngineSide, shared: Arc<Shared>) -> NetEngine {
     let (h1, h2) = nw_netprobe::ping_hosts(cfg);
+    // C-TRACE: 2 s Cloudflare trace; country flip / IR revokes egress first
+    // (AI blocked at once), then wakes the 3 s cycle for a fresh verdict.
+    let (st, wk) = (shared.clone(), shared.clone());
+    let _ = nw_geo::spawn_trace_watch(
+        shared.geo.clone(),
+        Box::new(TraceHttp(nw_lookup::UreqHttp::new())),
+        Arc::new(move || st.stop.is_set()),
+        Arc::new(move |_cc: &str| wk.refresh_now.set()),
+    );
     start(Arc::new(RealFx::new(cfg)), bus, shared, h1, h2)
 }
 

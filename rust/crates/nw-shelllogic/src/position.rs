@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::geometry::{Along, Edge, Home, Pos, Size, valid_home};
+use crate::geometry::{Along, AlongF, Edge, Home, Pos, Size, valid_home};
 use crate::validate::{finite_size, js_to_number_opt, js_truthy};
 
 pub const POS_FILE_NAME: &str = "position.json";
@@ -26,6 +26,8 @@ pub struct SavedPosition {
     pub tab: bool,
     pub edge: Edge,
     pub along: Along,
+    /// C-ALONG: continuous position (new key `along_f`).
+    pub along_f: AlongF,
     pub scale: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub home: Option<Home>,
@@ -48,6 +50,8 @@ pub struct LoadedPosition {
     pub edge: Edge,
     /// `ALONGS.includes(saved.along) ? saved.along : 'end'`
     pub along: Along,
+    /// `along_f` if a number, else mapped from the old `along` string.
+    pub along_f: AlongF,
     /// `validHome(saved.home)`
     pub home: Option<Home>,
     /// `saved.tabW && saved.tabH ? {...} : null`, plus a finite-size check.
@@ -80,6 +84,10 @@ pub fn parse_saved(v: &Value) -> Option<LoadedPosition> {
         .and_then(Value::as_str)
         .and_then(Along::parse)
         .unwrap_or(Along::End);
+    let along_f = match o.get("along_f").and_then(Value::as_f64) {
+        Some(f) if f.is_finite() => AlongF::new(f),
+        _ => AlongF::from_along(along),
+    };
     let tab_size = if js_truthy(o.get("tabW")) && js_truthy(o.get("tabH")) {
         match (finite_size(o.get("tabW")), finite_size(o.get("tabH"))) {
             (Some(width), Some(height)) => Some(Size { width, height }),
@@ -95,6 +103,7 @@ pub fn parse_saved(v: &Value) -> Option<LoadedPosition> {
         tab: js_truthy(o.get("tab")),
         edge,
         along,
+        along_f,
         home: valid_home(o.get("home")),
         tab_size,
         scale,
@@ -129,6 +138,7 @@ mod tests {
             tab: true,
             edge: Edge::Left,
             along: Along::Center,
+            along_f: AlongF::CENTER,
             scale: 1.25,
             home: Some(Home {
                 id: json!("\\\\.\\DISPLAY1"),
@@ -142,11 +152,23 @@ mod tests {
     }
 
     #[test]
+    fn old_along_maps_and_along_f_wins() {
+        let l = parse_saved(&json!({"along":"start"})).unwrap();
+        assert_eq!(l.along_f.get(), 0.0);
+        let l = parse_saved(&json!({"along":"center"})).unwrap();
+        assert_eq!(l.along_f.get(), 0.5);
+        let l = parse_saved(&json!({"along":"end","along_f":0.3})).unwrap();
+        assert_eq!(l.along_f.get(), 0.3);
+        let l = parse_saved(&json!({"along_f":7.0})).unwrap();
+        assert_eq!(l.along_f.get(), 1.0);
+    }
+
+    #[test]
     fn shape_and_key_order_exact() {
         let s = serde_json::to_string(&sample()).unwrap();
         assert_eq!(
             s,
-            r#"{"x":2156,"y":24,"tab":true,"edge":"left","along":"center","scale":1.25,"home":{"id":"\\\\.\\DISPLAY1","label":"DELL U2720Q","x":2156,"y":24},"tabW":66,"tabH":300}"#
+            r#"{"x":2156,"y":24,"tab":true,"edge":"left","along":"center","along_f":0.5,"scale":1.25,"home":{"id":"\\\\.\\DISPLAY1","label":"DELL U2720Q","x":2156,"y":24},"tabW":66,"tabH":300}"#
         );
         let bare = SavedPosition {
             home: None,
@@ -200,6 +222,7 @@ mod tests {
                 tab: false,
                 edge: Edge::Top,
                 along: Along::End,
+                along_f: AlongF::END,
                 home: None,
                 tab_size: None,
                 scale: 1.0

@@ -215,12 +215,20 @@ fn checks_states() {
 }
 
 #[test]
+fn hostname_empty_shows_dash() {
+    for h in ["", "  "] {
+        let c = serde_json::json!({"host": h, "asn": "AS1"});
+        assert_eq!(checks_view(&c, false).right[0].1, "\u{2014}");
+    }
+}
+
+#[test]
 fn lookup_pills() {
     let ip = "203.0.113.47";
     let want = [
         ("BGP", "https://bgpview.io/ip/203.0.113.47"),
         (
-            "IQPS",
+            "IPQS",
             "https://ipqualityscore.com/free-ip-lookup-proxy-vpn-test/lookup/203.0.113.47",
         ),
         ("Scam", "https://scamalytics.com/ip/203.0.113.47"),

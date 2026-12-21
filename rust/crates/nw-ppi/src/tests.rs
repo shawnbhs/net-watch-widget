@@ -775,3 +775,40 @@ fn same_origin_rows_keep_the_later_one() {
     let c = build_cache(&rows);
     assert_eq!((c.len(), c[0].ppi), (1, 200.0));
 }
+
+#[test]
+fn target_scale_physical() {
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert!(close(target_scale(168.0, 1.0, 1.0), 2.0));
+    assert!(close(target_scale(84.0, 1.0, 1.0), 1.0));
+    assert!(close(
+        target_scale(202.0, 1.5, 0.85),
+        202.0 / 84.0 / 1.5 * 0.85
+    ));
+    assert_eq!(target_scale(1000.0, 1.0, 1.0), 2.0);
+    assert_eq!(target_scale(10.0, 1.0, 1.0), 0.5);
+}
+
+#[test]
+fn target_scale_bad_inputs() {
+    assert_eq!(target_scale(f64::NAN, 1.0, 1.0), 1.0);
+    assert_eq!(target_scale(90.0, f64::NAN, 1.0), 1.0);
+    assert_eq!(target_scale(90.0, 0.0, 1.0), 1.0);
+    assert_eq!(target_scale(90.0, 1.0, f64::NAN), 1.0);
+    assert_eq!(target_scale(f64::INFINITY, 1.0, 1.0), 96.0 / 84.0);
+    // unknown ppi -> 96*dpi: same as dpi-independent 96/84
+    assert!((target_scale(0.0, 1.5, 1.0) - 96.0 / 84.0).abs() < 1e-9);
+}
+
+#[test]
+fn bias_env_and_primary() {
+    assert_eq!(bias_for(true, None, None), 0.85);
+    assert_eq!(bias_for(false, None, None), 1.0);
+    assert_eq!(bias_for(true, Some(" 0.7 "), Some("2")), 0.7);
+    assert_eq!(bias_for(false, Some("0.7"), Some("2")), 2.0);
+    assert_eq!(bias_for(true, Some("x"), None), 0.85);
+    assert_eq!(bias_for(true, Some("-1"), None), 0.85);
+    let r = |x, y| DeviceRect { x, y, w: 10, h: 10 };
+    assert!(is_primary(r(1, -2), (0, 0)));
+    assert!(!is_primary(r(2560, 0), (0, 0)));
+}

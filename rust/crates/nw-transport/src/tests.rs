@@ -891,3 +891,131 @@ fn no_secrets_in_error_strings() {
     let e = io::Error::other(rustls::Error::General(SECRET.into()));
     assert_eq!(io_name(&e), "SSLError");
 }
+
+// ------------------------------------------------ W6: mid-read generation checks
+
+struct ArcGeo(Arc<Mutex<Option<Evidence>>>);
+impl GeoEvidenceProvider for ArcGeo {
+    fn evidence(&self) -> Option<Evidence> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// Serves `chunks` one per read; after the first read it runs `after_first`
+/// (flip the evidence generation). `stall` = WouldBlock forever once drained.
+struct ChunkStream {
+    chunks: Vec<Vec<u8>>,
+    reads: usize,
+    after_first: Option<Box<dyn Fn() + Send + Sync>>,
+    stall: bool,
+    dropped: Arc<Mutex<bool>>,
+}
+impl Read for ChunkStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.reads >= self.chunks.len() {
+            return if self.stall {
+                Err(io::Error::from(io::ErrorKind::WouldBlock))
+            } else {
+                Ok(0)
+            };
+        }
+        let c = self.chunks[self.reads].clone();
+        self.reads += 1;
+        if self.reads == 1
+            && let Some(f) = &self.after_first
+        {
+            f();
+        }
+        let n = c.len().min(buf.len());
+        buf[..n].copy_from_slice(&c[..n]);
+        Ok(n)
+    }
+}
+impl Write for ChunkStream {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl Drop for ChunkStream {
+    fn drop(&mut self) {
+        *self.dropped.lock().unwrap() = true;
+    }
+}
+
+struct ChunkDialer(Mutex<Option<ChunkStream>>);
+impl Dialer for ChunkDialer {
+    fn dial(&self, _h: &'static str, _t: Duration) -> Result<Box<dyn Stream>, &'static str> {
+        Ok(Box::new(self.0.lock().unwrap().take().unwrap()))
+    }
+}
+
+fn chunk_run(flip: bool, stall: bool, timeout_s: f64) -> (Response, bool) {
+    let shared = Arc::new(Mutex::new(Some(verdict())));
+    let s2 = shared.clone();
+    let dropped = Arc::new(Mutex::new(false));
+    let after: Option<Box<dyn Fn() + Send + Sync>> = flip.then(|| {
+        Box::new(move || {
+            let mut ev = verdict();
+            ev.r#gen = 2;
+            *s2.lock().unwrap() = Some(ev);
+        }) as Box<dyn Fn() + Send + Sync>
+    });
+    let d = ChunkDialer(Mutex::new(Some(ChunkStream {
+        chunks: vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n".to_vec(),
+            b"{\"ok\":true}".to_vec(),
+        ],
+        reads: 0,
+        after_first: after,
+        stall,
+        dropped: dropped.clone(),
+    })));
+    let call = Call {
+        method: "GET",
+        url: USAGE,
+        headers: &[],
+        body: None,
+        timeout_s,
+    };
+    let r = request_with(&d, &call, &ArcGeo(shared), &FixedClock(NOW));
+    let was_dropped = *dropped.lock().unwrap();
+    (r, was_dropped)
+}
+
+#[test]
+fn generation_flip_between_chunks_denies_and_drops_socket() {
+    let (r, dropped) = chunk_run(true, false, 1.0);
+    assert!(r.is_denied(), "{r:?}");
+    assert!(dropped);
+}
+
+#[test]
+fn stable_generation_across_chunks_succeeds() {
+    let (r, _) = chunk_run(false, false, 1.0);
+    assert_eq!(r.status, 200);
+}
+
+#[test]
+fn stalled_read_keeps_overall_timeout() {
+    // Body never arrives (WouldBlock slices): overall deadline ends it.
+    let shared = Arc::new(Mutex::new(Some(verdict())));
+    let d = ChunkDialer(Mutex::new(Some(ChunkStream {
+        chunks: vec![b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n".to_vec()],
+        reads: 0,
+        after_first: None,
+        stall: true,
+        dropped: Arc::default(),
+    })));
+    let call = Call {
+        method: "GET",
+        url: USAGE,
+        headers: &[],
+        body: None,
+        timeout_s: 0.05,
+    };
+    let r = request_with(&d, &call, &ArcGeo(shared), &FixedClock(NOW));
+    assert_eq!((r.status, r.raw.as_str()), (0, "TimeoutError"));
+}

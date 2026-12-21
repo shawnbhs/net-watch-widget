@@ -61,6 +61,55 @@ pub fn suppressed_after_drag(a: &Action) -> bool {
     )
 }
 
+/// One-shot swallow of the click a moved drag leaves behind (replaces the
+/// bare `suppress_until` time check). Arms at drag end, swallows AT MOST one
+/// suppressible action inside `SWALLOW_MS`, and is disarmed by any fresh
+/// mouse-down, so a genuine click right after a drag is never dropped.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Swallow {
+    until_ms: Option<i64>,
+}
+
+pub const SWALLOW_MS: i64 = 300;
+
+impl Swallow {
+    /// Call at drag end, only when the drag actually moved.
+    pub fn arm(&mut self, now_ms: i64) {
+        self.until_ms = Some(now_ms + SWALLOW_MS);
+    }
+    /// Call on every new mouse-down (StartDrag / press): a new gesture.
+    pub fn disarm(&mut self) {
+        self.until_ms = None;
+    }
+    /// True = drop `a`. Consumes the swallow when it fires.
+    pub fn swallows(&mut self, a: &Action, now_ms: i64) -> bool {
+        match self.until_ms {
+            Some(t) if suppressed_after_drag(a) => {
+                self.until_ms = None;
+                now_ms < t
+            }
+            Some(t) if now_ms >= t => {
+                self.until_ms = None;
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Logical -> physical px at monitor scale `sf` (bad sf = 1.0), ceiled.
+pub fn to_physical(v_logical: f64, sf: f64) -> i64 {
+    let sf = if sf.is_finite() && sf > 0.0 { sf } else { 1.0 };
+    (v_logical * sf).ceil() as i64
+}
+
+/// Physical -> logical px at monitor scale `sf` (bad sf = 1.0).
+#[cfg(test)]
+pub fn to_logical(v_physical: f64, sf: f64) -> f64 {
+    let sf = if sf.is_finite() && sf > 0.0 { sf } else { 1.0 };
+    v_physical / sf
+}
+
 /// Escape layering (F5 §10.14): the open sheet closes. Child inputs that
 /// consume Escape first stop propagation themselves.
 pub fn escape_action(s: &UiState) -> Option<Action> {
@@ -110,11 +159,13 @@ impl Drag {
 
 /// `resizeTo` (App.jsx:307-315) in physical px: content logical size times
 /// the monitor scale, ceiled.
+///
+/// UNITS: inputs are LOGICAL px, `sf` is the scale of the monitor the window
+/// is on (use the OS monitor DPI, not a stale gpui value), output is PHYSICAL.
 pub fn resize_msg(w_logical: f64, h_logical: f64, sf: f64, tab: bool) -> Value {
-    let sf = if sf.is_finite() && sf > 0.0 { sf } else { 1.0 };
     json!({
-        "width": (w_logical * sf).ceil() as i64,
-        "height": (h_logical * sf).ceil() as i64,
+        "width": to_physical(w_logical, sf),
+        "height": to_physical(h_logical, sf),
         "tab": tab,
     })
 }
@@ -399,6 +450,32 @@ mod tests {
         assert_eq!(d.step(p(104.0, 101.0)), None);
         let mut t = Drag::new(p(0.0, 0.0), Mode::Full);
         assert!(t.step(p(1.0, 0.0)).is_some(), "title card: no slop");
+    }
+
+    #[test]
+    fn swallow_is_one_shot_and_never_eats_a_fresh_click() {
+        let mut w = Swallow::default();
+        assert!(!w.swallows(&Action::SwapMode, 0), "unarmed");
+        w.arm(1000);
+        assert!(!w.swallows(&Action::Refresh, 1010), "not suppressible");
+        assert!(w.swallows(&Action::SwapMode, 1020), "drag-end click");
+        assert!(!w.swallows(&Action::SwapMode, 1030), "one-shot");
+        w.arm(2000);
+        w.disarm(); // new mouse-down
+        assert!(!w.swallows(&Action::SwapMode, 2010), "genuine click kept");
+        w.arm(3000);
+        assert!(!w.swallows(&Action::SwapMode, 3400), "expired");
+    }
+
+    #[test]
+    fn units_at_scale_1_and_1_5() {
+        for (sf, w, h) in [(1.0, 339, 943), (1.5, 509, 1415)] {
+            let m = resize_msg(339.0, 943.0, sf, false);
+            assert_eq!(m, json!({"width": w, "height": h, "tab": false}));
+        }
+        assert_eq!(to_logical(509.0, 1.5), 509.0 / 1.5);
+        assert_eq!(to_logical(10.0, 0.0), 10.0);
+        assert_eq!(to_physical(10.0, f64::NAN), 10);
     }
 
     #[test]

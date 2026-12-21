@@ -7,7 +7,9 @@
 //! supplies the real (no-proxy, http/https-only) implementation later.
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use nw_core::{Clock, REFRESH_SECS};
 
@@ -493,6 +495,62 @@ impl GeoGate {
         self.store(now, &v, known_ip, known_cc);
         v
     }
+}
+
+// ---------------------------------------------------------- trace watch
+
+/// C-TRACE: poll period of the trace watcher.
+pub const TRACE_WATCH_INTERVAL: Duration = Duration::from_secs(2);
+
+/// One watcher sample. `last` = last valid cc seen. Returns the new cc when
+/// it differs from `last` or is `IR` (caller revokes first, then notifies).
+/// Fetch failure / invalid cc = `None` and `last` untouched (fail closed:
+/// the trace alone never grants anything). First sample is a baseline.
+fn trace_watch_step(f: &dyn TraceFetch, last: &mut Option<String>) -> Option<String> {
+    let cc = fetch_trace(f, TRACE_URLS[0])
+        .or_else(|| fetch_trace(f, TRACE_URLS[1]))
+        .filter(|c| is_cc(c))?;
+    let changed = last.as_deref().is_some_and(|l| l != cc);
+    let fire = changed || cc == "IR";
+    *last = Some(cc.clone());
+    fire.then_some(cc)
+}
+
+fn run_trace_watch(
+    gate: &GeoGate,
+    fetch: &dyn TraceFetch,
+    stop: &(dyn Fn() -> bool + Send + Sync),
+    on_change: &(dyn Fn(&str) + Send + Sync),
+    interval: Duration,
+) {
+    let mut last = None;
+    while !stop() {
+        if let Some(cc) = trace_watch_step(fetch, &mut last) {
+            gate.revoke_egress();
+            on_change(&cc);
+        }
+        let mut waited = Duration::ZERO;
+        while waited < interval && !stop() {
+            let s = (interval - waited).min(Duration::from_millis(50));
+            std::thread::sleep(s);
+            waited += s;
+        }
+    }
+}
+
+/// C-TRACE: every 2 s read the Cloudflare trace `loc`; on country change or
+/// `IR` call `gate.revoke_egress()` FIRST, then `on_change(cc)`. `None` if
+/// the thread cannot be spawned.
+pub fn spawn_trace_watch(
+    gate: Arc<GeoGate>,
+    fetch: Box<dyn TraceFetch>,
+    stop: Arc<dyn Fn() -> bool + Send + Sync>,
+    on_change: Arc<dyn Fn(&str) + Send + Sync>,
+) -> Option<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("nw-trace-watch".into())
+        .spawn(move || run_trace_watch(&gate, &*fetch, &*stop, &*on_change, TRACE_WATCH_INTERVAL))
+        .ok()
 }
 
 #[cfg(test)]

@@ -4169,6 +4169,7 @@ dependencies = [
  "nw-providers",
  "nw-secrets",
  "nw-transport",
+ "nw-uilogic",
  "nw-vault",
  "parking_lot",
  "serde",

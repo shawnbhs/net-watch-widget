@@ -13,8 +13,9 @@
 use serde_json::Value;
 
 use crate::geometry::{
-    Along, Display, Edge, FULL_SIZE, Home, Point, Pos, Rect, Size, clamp_to_screen, default_free,
-    display_nearest_point, find_display, on_some_display, resolve_along, resolve_edge, tab_bounds,
+    Along, AlongF, Display, Edge, FULL_SIZE, Home, Point, Pos, Rect, Size, clamp_to_screen,
+    default_free, display_nearest_point, find_display, on_some_display, resolve_along_f,
+    resolve_edge, tab_bounds_f,
 };
 use crate::position::{LoadedPosition, SavedPosition};
 use crate::validate::{finite_coord, finite_size, js_round, js_to_number};
@@ -71,7 +72,10 @@ pub struct ShellState {
     pub free_pos: Option<Pos>,
     pub tabbed: bool,
     pub edge: Edge,
+    /// Deprecated: nearest legacy stop of `along_f`, kept in sync.
     pub along: Along,
+    /// C-ALONG continuous position.
+    pub along_f: AlongF,
     /// The renderer's own measurement of the tab (main.js:1027-1054).
     pub tab_size: Option<Size>,
     pub scale: f64,
@@ -102,11 +106,13 @@ impl ShellState {
             s.tabbed = p.tab;
             s.edge = p.edge;
             s.along = p.along;
+            s.along_f = p.along_f;
             s.tab_size = p.tab_size;
             s.scale = p.scale;
             s.home = p.home.clone();
         } else {
             s.along = Along::End;
+            s.along_f = AlongF::END;
         }
         // A saved file with no usable x/y falls back to the first-run spot
         // (JS carried NaN into clampToScreen here; see report).
@@ -125,7 +131,7 @@ impl ShellState {
         let free = s.free_pos.unwrap_or_default();
         let guess = s.tab_size.unwrap_or_else(|| s.edge.tab_guess());
         let bounds = if s.tabbed {
-            tab_bounds(displays, s.edge, s.along, guess, Some(free.point()))
+            tab_bounds_f(displays, s.edge, s.along_f, guess, Some(free.point()))
         } else {
             Rect::at(free, FULL_SIZE)
         };
@@ -169,7 +175,8 @@ impl ShellState {
             y: free.y,
             tab: self.tabbed,
             edge: self.edge,
-            along: self.along,
+            along: self.along_f.nearest_along(),
+            along_f: self.along_f,
             scale: self.scale,
             home: self.home.clone(),
             tab_w: self.tab_size.map(|s| s.width),
@@ -215,11 +222,12 @@ impl ShellState {
                 fx.push(Effect::Save);
             }
             if let Some(at) = self.drop_point.take() {
-                self.along = resolve_along(displays, self.edge, at, size);
-                fx.push(Effect::SetBounds(tab_bounds(
+                self.along_f = resolve_along_f(displays, self.edge, at, size);
+                self.along = self.along_f.nearest_along();
+                fx.push(Effect::SetBounds(tab_bounds_f(
                     displays,
                     self.edge,
-                    self.along,
+                    self.along_f,
                     size,
                     Some(at),
                 )));
@@ -229,7 +237,13 @@ impl ShellState {
             let r = if self.moving {
                 Rect::at(window.pos(), size)
             } else {
-                tab_bounds(displays, self.edge, self.along, size, Some(window.anchor()))
+                tab_bounds_f(
+                    displays,
+                    self.edge,
+                    self.along_f,
+                    size,
+                    Some(window.anchor()),
+                )
             };
             fx.push(Effect::SetBounds(r));
             return fx;
@@ -289,11 +303,12 @@ impl ShellState {
             return vec![Effect::SendDock(self.edge)];
         }
         self.drop_point = None;
-        self.along = resolve_along(displays, self.edge, point, size);
-        vec![Effect::SetBounds(tab_bounds(
+        self.along_f = resolve_along_f(displays, self.edge, point, size);
+        self.along = self.along_f.nearest_along();
+        vec![Effect::SetBounds(tab_bounds_f(
             displays,
             self.edge,
-            self.along,
+            self.along_f,
             size,
             Some(point),
         ))]
@@ -392,10 +407,10 @@ impl ShellState {
         let free = clamp_to_screen(displays, target, FULL_SIZE);
         self.free_pos = Some(free);
         let r = if self.tabbed {
-            tab_bounds(
+            tab_bounds_f(
                 displays,
                 self.edge,
-                self.along,
+                self.along_f,
                 b.size(),
                 Some(free.point()),
             )
@@ -726,10 +741,11 @@ mod tests {
         };
         let fx = s.drag_end(Rect::new(1100, 5, 330, 62), &ds);
         assert_eq!(s.along, Along::Center);
+        assert!(s.tabbed, "drag-end never changes mode");
         assert_eq!(
             fx,
             vec![
-                Effect::SetBounds(Rect::new(1115, -10, 330, 62)),
+                Effect::SetBounds(Rect::new(1125, -10, 330, 62)),
                 Effect::Save
             ]
         );
@@ -909,6 +925,7 @@ mod tests {
             tabbed: true,
             edge: Edge::Top,
             along: Along::Start,
+            along_f: AlongF::START,
             free_pos: Some(Pos { x: -1500, y: 100 }),
             scale: 1.0,
             ..Default::default()

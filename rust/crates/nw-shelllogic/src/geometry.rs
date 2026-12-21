@@ -194,6 +194,53 @@ impl Along {
     }
 }
 
+/// C-ALONG: continuous position along an edge, 0 = start corner, 1 = end corner,
+/// as a fraction of the free travel (work area minus tab minus both insets).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AlongF(f64);
+
+impl Default for AlongF {
+    fn default() -> Self {
+        AlongF(1.0)
+    }
+}
+
+impl AlongF {
+    pub const START: AlongF = AlongF(0.0);
+    pub const CENTER: AlongF = AlongF(0.5);
+    pub const END: AlongF = AlongF(1.0);
+    /// Clamps to 0..=1; NaN becomes the end corner (old default).
+    pub fn new(f: f64) -> Self {
+        if f.is_nan() {
+            AlongF(1.0)
+        } else {
+            AlongF(f.clamp(0.0, 1.0))
+        }
+    }
+    pub fn get(self) -> f64 {
+        self.0
+    }
+    /// Old saved strings: start=0, center=0.5, end=1.
+    pub fn from_along(a: Along) -> Self {
+        match a {
+            Along::Start => Self::START,
+            Along::Center => Self::CENTER,
+            Along::End => Self::END,
+        }
+    }
+    /// Nearest of the 3 legacy stops (for the old `along` key).
+    pub fn nearest_along(self) -> Along {
+        if self.0 < 0.25 {
+            Along::Start
+        } else if self.0 < 0.75 {
+            Along::Center
+        } else {
+            Along::End
+        }
+    }
+}
+
 /// All 12 docks, edge-major.
 pub fn all_docks() -> impl Iterator<Item = (Edge, Along)> {
     Edge::ALL
@@ -297,6 +344,44 @@ pub fn bleed_for(edge: Edge, rect: Rect, displays: &[Rect]) -> i32 {
     if neighbour { 0 } else { TAB_BLEED }
 }
 
+/// C-ALONG `alongStop` for a continuous fraction: always inside
+/// `origin..origin+extent` (inset kept; centred when it cannot fit).
+pub fn along_stop_f(along: AlongF, origin: i32, extent: i32, size: i32) -> i32 {
+    let travel = extent - size - 2 * TAB_INSET;
+    if travel <= 0 {
+        return origin + js_round(f64::from(extent - size) / 2.0) as i32;
+    }
+    origin + TAB_INSET + js_round(f64::from(travel) * along.get()) as i32
+}
+
+/// C-ALONG: fraction for `point` on `edge` of the monitor under the pointer.
+pub fn resolve_along_f(displays: &[Display], edge: Edge, point: Point, size: Size) -> AlongF {
+    let a = work_area_at(displays, Some(point));
+    let h = edge.horizontal();
+    let pos = if h { point.x } else { point.y };
+    let origin = f64::from(if h { a.x } else { a.y });
+    let extent = f64::from(if h { a.width } else { a.height });
+    let sz = f64::from(if h { size.width } else { size.height });
+    let travel = extent - sz - 2.0 * f64::from(TAB_INSET);
+    if travel <= 0.0 {
+        return AlongF::CENTER;
+    }
+    AlongF::new((pos - (origin + f64::from(TAB_INSET) + sz / 2.0)) / travel)
+}
+
+/// C-ALONG: [`tab_bounds`] at a continuous fraction.
+pub fn tab_bounds_f(
+    displays: &[Display],
+    edge: Edge,
+    along: AlongF,
+    size: Size,
+    point: Option<Point>,
+) -> Rect {
+    tab_bounds_with(displays, edge, size, point, |o, e, s| {
+        along_stop_f(along, o, e, s)
+    })
+}
+
 /// main.js:909-930 `tabBounds`: the tab hard against `edge` of the work area
 /// of the display nearest `at` (primary when None), at its stop, pushed out
 /// by `bleed_for`.
@@ -307,17 +392,24 @@ pub fn tab_bounds(
     size: Size,
     at: Option<Point>,
 ) -> Rect {
+    tab_bounds_with(displays, edge, size, at, |o, e, s| {
+        along_stop(along, o, e, s)
+    })
+}
+
+fn tab_bounds_with(
+    displays: &[Display],
+    edge: Edge,
+    size: Size,
+    at: Option<Point>,
+    along_stop: impl Fn(i32, i32, i32) -> i32,
+) -> Rect {
     let area = work_area_at(displays, at);
     let all: Vec<Rect> = displays.iter().map(|d| d.bounds).collect();
     let Size { width, height } = size;
     match edge {
         Edge::Top => {
-            let r = Rect::new(
-                along_stop(along, area.x, area.width, width),
-                area.y,
-                width,
-                height,
-            );
+            let r = Rect::new(along_stop(area.x, area.width, width), area.y, width, height);
             Rect {
                 y: r.y - bleed_for(Edge::Top, r, &all),
                 ..r
@@ -325,7 +417,7 @@ pub fn tab_bounds(
         }
         Edge::Bottom => {
             let r = Rect::new(
-                along_stop(along, area.x, area.width, width),
+                along_stop(area.x, area.width, width),
                 area.bottom() - height,
                 width,
                 height,
@@ -338,7 +430,7 @@ pub fn tab_bounds(
         Edge::Left => {
             let r = Rect::new(
                 area.x,
-                along_stop(along, area.y, area.height, height),
+                along_stop(area.y, area.height, height),
                 width,
                 height,
             );
@@ -350,7 +442,7 @@ pub fn tab_bounds(
         Edge::Right => {
             let r = Rect::new(
                 area.right() - width,
-                along_stop(along, area.y, area.height, height),
+                along_stop(area.y, area.height, height),
                 width,
                 height,
             );
@@ -662,6 +754,31 @@ mod tests {
         for (e, a, s, r) in want {
             assert_eq!(tab_bounds(&d, e, a, s, at), r, "{e:?}/{a:?}");
         }
+    }
+
+    #[test]
+    fn along_f_continuous_and_inside() {
+        let d = [Display {
+            id: "a".into(),
+            label: "a".into(),
+            primary: true,
+            bounds: Rect::new(0, 0, 1920, 1080),
+            work_area: Rect::new(0, 0, 1920, 1040),
+        }];
+        let s = Size {
+            width: 330,
+            height: 62,
+        };
+        for px in [0.0, 1.0, 333.0, 777.0, 1919.0] {
+            let f = resolve_along_f(&d, Edge::Top, Point { x: px, y: 5.0 }, s);
+            let r = tab_bounds_f(&d, Edge::Top, f, s, Some(Point { x: px, y: 5.0 }));
+            assert!(r.x >= 16 && r.x + r.width <= 1920 - 16, "{px} {r:?}");
+        }
+        let a = resolve_along_f(&d, Edge::Top, Point { x: 500.0, y: 5.0 }, s).get();
+        let b = resolve_along_f(&d, Edge::Top, Point { x: 700.0, y: 5.0 }, s).get();
+        assert!(a > 0.0 && b > a && b < 1.0);
+        assert_eq!(AlongF::from_along(Along::End).get(), 1.0);
+        assert_eq!(AlongF::new(f64::NAN).get(), 1.0);
     }
 
     #[test]

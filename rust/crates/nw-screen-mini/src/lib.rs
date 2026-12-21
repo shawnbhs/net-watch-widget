@@ -6,7 +6,7 @@
 //! chip state, which Action a click sends) is a pure helper with tests in
 //! `tests.rs`; the render fns only lay those out.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, DispatchPhase, Div, FontWeight, IntoElement, MouseButton,
@@ -172,6 +172,37 @@ pub fn tab_click_action(ip: Option<&str>, on_ip: bool) -> Action {
 /// Mouse down on the tab: a window move unless locked (App.jsx:1744-1756).
 pub fn drag_action(locked: bool) -> Option<Action> {
     (!locked).then_some(Action::StartDrag)
+}
+
+/// Max pointer travel (px) between mouse down and up for a real click.
+pub const CLICK_SLOP_PX: f32 = 4.0;
+/// Max press duration for a real click.
+pub const CLICK_MAX: Duration = Duration::from_millis(400);
+
+/// Click-vs-drag gesture of the tab body. A real click is mouse up within
+/// [`CLICK_SLOP_PX`] and [`CLICK_MAX`] of mouse down with the window not moved
+/// (window origin unchanged). Anything else is a drag and must not open.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClickGesture {
+    down: Option<(f32, f32, f32, f32, Instant)>,
+}
+
+impl ClickGesture {
+    /// Mouse down at pointer `(x, y)` with window origin `(ox, oy)`.
+    pub fn down(&mut self, x: f32, y: f32, ox: f32, oy: f32, at: Instant) {
+        self.down = Some((x, y, ox, oy, at));
+    }
+
+    /// Mouse up: consumes the press, true only for a real click.
+    pub fn up(&mut self, x: f32, y: f32, ox: f32, oy: f32, at: Instant) -> bool {
+        let Some((dx, dy, dox, doy, t)) = self.down.take() else {
+            return false;
+        };
+        at.saturating_duration_since(t) < CLICK_MAX
+            && (x - dx).hypot(y - dy) <= CLICK_SLOP_PX
+            && (ox - dox).abs() < 0.5
+            && (oy - doy).abs() < 0.5
+    }
 }
 
 /// `+` button: action and tooltip (App.jsx:1858-1861).
@@ -536,6 +567,13 @@ pub fn mini_bar_with(
     }
 
     let dispatch = cx.dispatch.clone();
+    let gesture = window.use_keyed_state(
+        gpui::ElementId::Name("tab-click-gesture".into()),
+        app,
+        |_, _| ClickGesture::default(),
+    );
+    let (g_down, g_up) = (gesture.clone(), gesture);
+    let swap = cx.on(tab_click_action(s.net_str("ip"), false));
     let mut row = div()
         .id("tab-row")
         .flex()
@@ -548,12 +586,41 @@ pub fn mini_bar_with(
         .cursor_pointer()
         .when(column, |d| d.flex_col())
         .when_some(alert_title, |d, title| d.tooltip(tooltip(title)))
-        .on_mouse_down(MouseButton::Left, move |_, w, a| {
+        .on_mouse_down(MouseButton::Left, move |e, w, a| {
+            let o = w.bounds().origin;
+            let p = o + e.position;
+            g_down.update(a, |g, _| {
+                g.down(
+                    p.x.as_f32(),
+                    p.y.as_f32(),
+                    o.x.as_f32(),
+                    o.y.as_f32(),
+                    Instant::now(),
+                )
+            });
             if let Some(act) = drag_action(locked) {
                 dispatch(act, w, a);
             }
         })
-        .on_click(cx.on(tab_click_action(s.net_str("ip"), false)))
+        .on_click(move |ev, w, a| {
+            let gpui::ClickEvent::Mouse(m) = ev else {
+                return swap(ev, w, a);
+            };
+            let o = w.bounds().origin;
+            let p = o + m.up.position;
+            let ok = g_up.update(a, |g, _| {
+                g.up(
+                    p.x.as_f32(),
+                    p.y.as_f32(),
+                    o.x.as_f32(),
+                    o.y.as_f32(),
+                    Instant::now(),
+                )
+            });
+            if ok {
+                swap(ev, w, a);
+            }
+        })
         .child(SectionIcon::new(SectionGlyph::Spark).size(24.));
 
     for r in ring_specs(s, now) {

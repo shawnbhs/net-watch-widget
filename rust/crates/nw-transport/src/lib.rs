@@ -8,11 +8,12 @@
 //! (aitransport.py:104-108). Every failure returns a [`Response`] with
 //! `status == 0`; nothing here panics or echoes the URL, headers or body.
 
+use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nw_core::Clock;
 
@@ -389,6 +390,9 @@ impl Dialer for TlsDialer {
         while tls.is_handshaking() {
             tls.complete_io(&mut tcp).map_err(|e| io_name(&e))?;
         }
+        // Handshake done: slice reads so `Checked` gets between-chunk checkpoints.
+        tcp.set_read_timeout(Some(timeout.min(READ_SLICE)))
+            .map_err(|e| io_name(&e))?;
         Ok(Box::new(rustls::StreamOwned::new(tls, tcp)))
     }
 }
@@ -595,8 +599,57 @@ fn run(
         .write_all(&request)
         .map_err(|e| Stop::Err(io_name(&e)))?;
     stream.flush().map_err(|e| Stop::Err(io_name(&e)))?;
-    let mut reader = BufReader::new(RaggedEof(stream));
-    read_response(&mut reader, c.method)
+    let revoked = Cell::new(false);
+    let check = || allowed(geo, clock, Some(generation));
+    let guard = Checked {
+        inner: RaggedEof(stream),
+        check: &check,
+        deadline: Instant::now() + timeout,
+        revoked: &revoked,
+    };
+    let mut reader = BufReader::new(guard);
+    let res = read_response(&mut reader, c.method);
+    if revoked.get() {
+        return Err(Stop::Denied); // reader (and socket) dropped on return
+    }
+    res
+}
+
+/// Short socket read timeout so a read returns control between chunks.
+const READ_SLICE: Duration = Duration::from_millis(250);
+
+/// Re-checks the geo generation before every read and on every socket
+/// read-timeout slice; enforces the overall deadline. On a change it sets
+/// `revoked` and fails the read so the caller drops the socket.
+struct Checked<'a, S> {
+    inner: S,
+    check: &'a dyn Fn() -> bool,
+    deadline: Instant,
+    revoked: &'a Cell<bool>,
+}
+
+impl<S: Read> Read for Checked<'_, S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if !(self.check)() {
+                self.revoked.set(true);
+                return Err(io::Error::other("geo evidence changed"));
+            }
+            match self.inner.read(buf) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if Instant::now() >= self.deadline {
+                        return Err(io::Error::from(io::ErrorKind::TimedOut));
+                    }
+                }
+                r => return r,
+            }
+        }
+    }
 }
 
 fn request_with(

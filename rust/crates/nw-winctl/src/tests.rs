@@ -337,3 +337,92 @@ mod foreign_window {
         assert!(!crate::apply_widget_style(h));
     }
 }
+
+mod deferred_tests {
+    use crate::deferred::{Op, Queue, Sink, Worker};
+    use nw_shelllogic::geometry::Rect;
+    use std::sync::{Arc, Mutex};
+
+    struct Rec(Arc<Mutex<Vec<Op>>>);
+    impl Sink for Rec {
+        fn apply(&mut self, op: Op) {
+            self.0.lock().unwrap().push(op);
+        }
+    }
+
+    #[test]
+    fn coalesces_same_kind_keeps_order() {
+        let mut q = Queue::default();
+        q.push(Op::Rect(1, Rect::new(0, 0, 1, 1)));
+        q.push(Op::Show(1, true));
+        q.push(Op::Rect(1, Rect::new(5, 5, 2, 2)));
+        q.push(Op::Rect(2, Rect::new(9, 9, 3, 3)));
+        q.push(Op::Show(1, false));
+        assert_eq!(
+            q.drain(),
+            vec![
+                Op::Rect(1, Rect::new(5, 5, 2, 2)),
+                Op::Rect(2, Rect::new(9, 9, 3, 3)),
+                Op::Show(1, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn style_stays_before_rect() {
+        let mut q = Queue::default();
+        q.push(Op::Style(1));
+        q.push(Op::Rect(1, Rect::new(0, 0, 4, 4)));
+        q.push(Op::Style(1));
+        assert_eq!(
+            q.drain(),
+            vec![Op::Rect(1, Rect::new(0, 0, 4, 4)), Op::Style(1)]
+        );
+    }
+
+    #[test]
+    fn worker_delivers_in_order() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let w = Worker::spawn(Rec(log.clone())).unwrap();
+        w.post(Op::Topmost(7));
+        w.post(Op::ClickThrough(7, true));
+        for _ in 0..200 {
+            if log.lock().unwrap().len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![Op::Topmost(7), Op::ClickThrough(7, true)]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "creates a real hidden window"]
+    fn live_post_rect_lands() {
+        let h = crate::sys::create_pane().unwrap();
+        crate::post_rect(h, Rect::new(10, 20, 123, 77));
+        let mut ok = false;
+        for _ in 0..200 {
+            if crate::window_rect(h) == Some(Rect::new(10, 20, 123, 77)) {
+                ok = true;
+                break;
+            }
+            // The worker's cross-thread SetWindowPos completes only while this
+            // (owning) thread pumps messages.
+            // SAFETY: plain message pump on the thread that owns the window.
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::*;
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = DispatchMessageW(&m);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        crate::sys::destroy(h);
+        assert!(ok);
+    }
+}

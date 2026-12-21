@@ -1,7 +1,7 @@
 <#
  Build the Velopack Windows installer.
    pwsh packaging/windows/pack.ps1 -Version 0.1.0 -OutDir dist
- Needs: cargo, vpk (dotnet tool install -g vpk --version 1.3.39-g8d2844f; keep equal to the velopack crate).
+ Needs: cargo, vpk (dotnet tool install vpk --version 1.3.39-g8d2844f [--tool-path DIR, then put DIR on PATH]; keep equal to the velopack crate).
  -ExePath skips cargo (use a prebuilt net-watch.exe).
 #>
 param(

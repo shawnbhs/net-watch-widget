@@ -140,3 +140,34 @@ fn ping_before_and_after_first_reading() {
     let (t, _) = ping(&fx("mini_top").sc.net);
     assert!(!t.is_empty());
 }
+
+#[test]
+fn click_gesture_real_click_only() {
+    let t0 = Instant::now();
+    let ms = |n| t0 + Duration::from_millis(n);
+    let mut g = ClickGesture::default();
+    g.down(10.0, 10.0, 100.0, 100.0, t0);
+    assert!(
+        g.up(12.0, 12.0, 100.0, 100.0, ms(100)),
+        "tiny, fast = click"
+    );
+    // drag far: no click
+    g.down(10.0, 10.0, 100.0, 100.0, t0);
+    assert!(!g.up(300.0, 10.0, 100.0, 100.0, ms(100)));
+    // window moved with cursor (window coords unchanged): no click
+    g.down(10.0, 10.0, 100.0, 100.0, t0);
+    assert!(!g.up(10.0, 10.0, 400.0, 100.0, ms(100)));
+    // slow press: no click
+    g.down(10.0, 10.0, 100.0, 100.0, t0);
+    assert!(!g.up(10.0, 10.0, 100.0, 100.0, ms(400)));
+    // up without down, and press consumed once
+    assert!(!g.up(10.0, 10.0, 100.0, 100.0, ms(10)));
+    g.down(0.0, 0.0, 0.0, 0.0, t0);
+    assert!(g.up(3.0, 0.0, 0.0, 0.0, ms(399)));
+    assert!(!g.up(3.0, 0.0, 0.0, 0.0, ms(399)));
+    // 4 px boundary inclusive, 5 px not
+    g.down(0.0, 0.0, 0.0, 0.0, t0);
+    assert!(g.up(4.0, 0.0, 0.0, 0.0, ms(1)));
+    g.down(0.0, 0.0, 0.0, 0.0, t0);
+    assert!(!g.up(5.0, 0.0, 0.0, 0.0, ms(1)));
+}

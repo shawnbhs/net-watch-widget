@@ -82,6 +82,7 @@ glyph_enum!(
         Refresh => "refresh": "M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4",
         Close => "close": "M6 6l12 12M18 6L6 18",
         Resize => "resize": "M20 4L4 20M14 4h6v6M10 20H4v-6",
+        Update => "update": "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14",
     }
 );
 
@@ -285,7 +286,7 @@ mod tests {
     #[test]
     fn section_and_footer_tables() {
         assert_eq!(SectionGlyph::ALL.len(), 9);
-        assert_eq!(FooterGlyph::ALL.len(), 9);
+        assert_eq!(FooterGlyph::ALL.len(), 10);
         assert_eq!(SectionGlyph::or_globe("bogus"), SectionGlyph::Globe);
         assert_eq!(SectionGlyph::or_globe("paw"), SectionGlyph::Paw);
         assert_eq!(FooterGlyph::from_key("refresh"), Some(FooterGlyph::Refresh));

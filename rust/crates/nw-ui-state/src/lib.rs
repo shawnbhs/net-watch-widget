@@ -17,7 +17,21 @@ use nw_uilogic::sidecar::{SidecarState, reduce};
 use nw_uilogic::usage::Pick;
 use serde_json::Value;
 
-pub use nw_shelllogic::geometry::{Along, Edge};
+pub use nw_shelllogic::geometry::{Along, AlongF, Edge};
+
+/// Saved dock position: new `along_f` (number) wins; old `along` strings
+/// start/center/end map to 0/0.5/1; anything else = default (end).
+pub fn along_from_saved(saved: &Value) -> AlongF {
+    if let Some(f) = saved.get("along_f").and_then(Value::as_f64) {
+        return AlongF::new(f);
+    }
+    saved
+        .get("along")
+        .and_then(Value::as_str)
+        .and_then(Along::parse)
+        .map(AlongF::from_along)
+        .unwrap_or_default()
+}
 
 // ---------------------------------------------------------------- constants
 
@@ -141,6 +155,8 @@ pub struct UiState {
     /// Last expanded mode, restored when leaving Mini (compact vs full).
     pub compact: bool,
     pub edge: Edge,
+    /// Continuous mini-bar position along `edge` (0 start .. 1 end).
+    pub along: AlongF,
     pub locked: bool,
     pub scale: f64,
     /// Fitted max scale for the current monitor (None until measured).
@@ -179,6 +195,7 @@ impl Default for UiState {
             mode: Mode::Full,
             compact: false,
             edge: Edge::Top,
+            along: AlongF::default(),
             locked: false,
             scale: k::SCALE_DEFAULT,
             fit_max: None,
@@ -205,6 +222,10 @@ impl Default for UiState {
 impl UiState {
     /// Feed one engine message: reducer + command state + change alerts.
     pub fn apply(&mut self, msg: &Value, now_ms: f64) {
+        if msg.get("t").and_then(Value::as_str) == Some("fast") {
+            self.merge_fast(msg);
+            return;
+        }
         self.sc = reduce(&self.sc, msg);
         self.cmds.on_message(msg, now_ms);
         if msg.get("t").and_then(Value::as_str) == Some("net") {
@@ -218,6 +239,23 @@ impl UiState {
             let (ip, ip2) = (s("ip"), s("ip2"));
             self.ip_changed.observe(ip.as_deref(), now_ms);
             self.rf_changed.observe(ip2.as_deref(), now_ms);
+        }
+    }
+
+    /// C-FAST: the 500 ms `fast` message overwrites ONLY the ping/local/gw
+    /// fields of `sc.net`. ip/country/changed stay owned by the 3 s `net`
+    /// message, and no change alert is raised.
+    fn merge_fast(&mut self, msg: &Value) {
+        const KEYS: [&str; 6] = ["ping1", "ping1_ms", "ping2", "ping2_ms", "local", "gw"];
+        if !self.sc.net.is_object() {
+            self.sc.net = Value::Object(Default::default());
+        }
+        if let Some(net) = self.sc.net.as_object_mut() {
+            for k in KEYS {
+                if let Some(v) = msg.get(k) {
+                    net.insert(k.to_string(), v.clone());
+                }
+            }
         }
     }
 
@@ -445,6 +483,38 @@ mod tests {
         assert!(!s.rf_changed.on(6.0));
         s.apply(&json!({"t": "ready"}), 7.0);
         assert!(s.sc.ready);
+    }
+
+    #[test]
+    fn fast_merges_without_touching_ip_or_alerts() {
+        let mut s = UiState::default();
+        s.apply(&json!({"t": "net", "ip": "1.1.1.1", "country": "DE", "changed": false, "ping1": "5 ms", "local": "10.0.0.2"}), 0.0);
+        s.apply(&json!({"t": "fast", "ping1": "?", "ping1_ms": null, "ping2": "9 ms", "ping2_ms": 9, "local": "10.0.0.9", "gw": "10.0.0.1", "ip": "9.9.9.9", "country": "IR"}), 5.0);
+        assert_eq!(s.net_str("ping1"), Some("?"));
+        assert_eq!(s.net_str("ping2"), Some("9 ms"));
+        assert_eq!(s.net_str("local"), Some("10.0.0.9"));
+        assert_eq!(s.net_str("gw"), Some("10.0.0.1"));
+        assert_eq!(s.net_str("ip"), Some("1.1.1.1"));
+        assert_eq!(s.net_str("country"), Some("DE"));
+        assert!(!s.ip_changed.on(6.0));
+        // fast before any net message creates the object
+        let mut t = UiState::default();
+        t.apply(&json!({"t": "fast", "ping1": "3 ms"}), 0.0);
+        assert_eq!(t.net_str("ping1"), Some("3 ms"));
+    }
+
+    #[test]
+    fn along_loads_old_and_new() {
+        assert_eq!(along_from_saved(&json!({"along": "start"})).get(), 0.0);
+        assert_eq!(along_from_saved(&json!({"along": "center"})).get(), 0.5);
+        assert_eq!(along_from_saved(&json!({"along": "end"})).get(), 1.0);
+        assert_eq!(along_from_saved(&json!({"along": "x"})).get(), 1.0);
+        assert_eq!(
+            along_from_saved(&json!({"along": "start", "along_f": 0.3})).get(),
+            0.3
+        );
+        assert_eq!(along_from_saved(&json!({"along_f": 7.0})).get(), 1.0);
+        assert_eq!(UiState::default().along, AlongF::END);
     }
 
     #[test]

@@ -269,6 +269,63 @@ pub fn build_cache(rows: &[Row]) -> Vec<Entry> {
     next
 }
 
+/// Density the layout is authored against (tkinter `TARGET_PPI`). A divisor: lower = bigger widget.
+pub const TARGET_PPI: f64 = 84.0;
+/// Taste multiplier on the primary monitor (tkinter `WIDGET_SCALE_PRIMARY`).
+pub const DEFAULT_BIAS_PRIMARY: f64 = 0.85;
+/// Taste multiplier on every other monitor (tkinter `WIDGET_SCALE_SECONDARY`).
+pub const DEFAULT_BIAS_SECONDARY: f64 = 1.0;
+/// Final zoom clamp.
+pub const SCALE_MIN: f64 = 0.5;
+pub const SCALE_MAX: f64 = 2.0;
+/// Windows' 100% DPI, used when a monitor's real PPI is unknown (`ppi <= 0`).
+const FALLBACK_BASE_PPI: f64 = 96.0;
+
+/// Zoom (logical-px multiplier) giving the same PHYSICAL widget size on every monitor.
+/// `ppi` = physical density from `Ppi::ppi_for*` (0 = unknown -> `96 * dpi_scale`),
+/// `dpi_scale` = OS/gpui scale factor of that monitor, `bias` = taste multiplier.
+/// `ppi / TARGET_PPI / dpi_scale * bias`, clamped 0.5..2.0; any NaN/inf/non-positive input -> 1.0.
+pub fn target_scale(ppi: f64, dpi_scale: f64, bias: f64) -> f64 {
+    if !dpi_scale.is_finite()
+        || dpi_scale <= 0.0
+        || !bias.is_finite()
+        || bias <= 0.0
+        || ppi.is_nan()
+    {
+        return 1.0;
+    }
+    let ppi = if ppi.is_finite() && ppi > 0.0 {
+        ppi
+    } else {
+        FALLBACK_BASE_PPI * dpi_scale
+    };
+    let v = ppi / TARGET_PPI / dpi_scale * bias;
+    if v.is_finite() {
+        v.clamp(SCALE_MIN, SCALE_MAX)
+    } else {
+        1.0
+    }
+}
+
+/// Bias for a monitor from env values (`WIDGET_SCALE_PRIMARY` / `_SECONDARY`); bad/missing -> default.
+pub fn bias_for(is_primary: bool, env_primary: Option<&str>, env_secondary: Option<&str>) -> f64 {
+    let (raw, def) = if is_primary {
+        (env_primary, DEFAULT_BIAS_PRIMARY)
+    } else {
+        (env_secondary, DEFAULT_BIAS_SECONDARY)
+    };
+    raw.and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(def)
+}
+
+/// True when the physical rect's origin is the primary monitor's (primary sits at 0,0 in Windows/X11;
+/// `primary_origin` lets callers pass what their display list says). Tolerance = `ORIGIN_TOLERANCE_PX`.
+pub fn is_primary(r: DeviceRect, primary_origin: (i32, i32)) -> bool {
+    (i64::from(r.x) - i64::from(primary_origin.0)).abs() <= i64::from(ORIGIN_TOLERANCE_PX)
+        && (i64::from(r.y) - i64::from(primary_origin.1)).abs() <= i64::from(ORIGIN_TOLERANCE_PX)
+}
+
 /// Exact origin, then origin within ±2 px, then a UNIQUE size match, else 0 (ppi.js:544-580).
 /// Two same-size panels stay ambiguous: a guess can be 1.64x wrong.
 pub fn lookup(cache: &[Entry], r: DeviceRect) -> f64 {

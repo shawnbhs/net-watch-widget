@@ -670,6 +670,7 @@ pub struct IconButton {
     tone: Option<Rgba>,
     spinning: bool,
     active: bool,
+    dot: bool,
 }
 
 impl IconButton {
@@ -686,7 +687,13 @@ impl IconButton {
             tone: None,
             spinning: false,
             active: false,
+            dot: false,
         }
+    }
+    /// Small accent dot on the corner (an update is ready).
+    pub fn dot(mut self, on: bool) -> Self {
+        self.dot = on;
+        self
     }
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(f));
@@ -745,6 +752,17 @@ impl RenderOnce for IconButton {
             })
             .tooltip(tooltip(self.label))
             .child(icon)
+            .when(self.dot, |d| {
+                d.relative().child(
+                    div()
+                        .absolute()
+                        .top(sx(2.))
+                        .right(sx(2.))
+                        .size(sx(6.))
+                        .rounded_full()
+                        .bg(t.accent),
+                )
+            })
     }
 }
 

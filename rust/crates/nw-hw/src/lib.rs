@@ -11,8 +11,10 @@ use std::time::Duration;
 
 /// sidecar.py:299 — each history series keeps at most 40 samples.
 pub const HIST_LEN: usize = 40;
-/// sidecar.py:304 — `_STOP.wait(2)` between samples.
-pub const HW_INTERVAL: Duration = Duration::from_secs(2);
+/// Wave 6 (was sidecar.py:304 `_STOP.wait(2)`): sample every 500 ms.
+pub const HW_INTERVAL: Duration = Duration::from_millis(500);
+/// `-lms` value of the persistent nvidia-smi child (same as [`HW_INTERVAL`]).
+pub const GPU_STREAM_MS: &str = "500";
 /// core.py:2382 — nvidia-smi `timeout=3`.
 pub const GPU_TIMEOUT: Duration = Duration::from_secs(3);
 /// core.py:2379 — fallback text when the GPU cannot be read.
@@ -144,25 +146,156 @@ pub fn gpu_value(raw: &str) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
-/// Real nvidia-smi runner: `CREATE_NO_WINDOW`, hard 3 s timeout (killed on
-/// timeout), stdin/stderr null.
+/// Restart backoff for the persistent child: 1 s doubling to 30 s.
+pub fn backoff_after(failures: u32) -> Duration {
+    Duration::from_secs((1u64 << failures.min(5)).min(30))
+}
+
+/// Latest line read from the child, with its arrival time.
+#[derive(Default)]
+struct Latest {
+    line: std::sync::Mutex<Option<(std::time::Instant, String)>>,
+    exited: std::sync::atomic::AtomicBool,
+}
+
+impl Latest {
+    fn fresh(&self, max_age: Duration) -> Option<String> {
+        let g = self.line.lock().ok()?;
+        let (t, l) = g.as_ref()?;
+        (t.elapsed() <= max_age).then(|| l.clone())
+    }
+}
+
+/// A running `nvidia-smi ... -lms 500` child; killed on drop.
+struct Stream {
+    child: std::process::Child,
+    latest: std::sync::Arc<Latest>,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn spawn_stream(exe: &str) -> Option<Stream> {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::Ordering;
+    let mut cmd = Command::new(exe);
+    cmd.args(NVIDIA_SMI_ARGS)
+        .args(["-lms", GPU_STREAM_MS])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let latest = std::sync::Arc::new(Latest::default());
+    let l2 = latest.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if let Ok(mut g) = l2.line.lock() {
+                *g = Some((std::time::Instant::now(), line));
+            }
+        }
+        l2.exited.store(true, Ordering::SeqCst);
+    });
+    Some(Stream { child, latest })
+}
+
+struct StreamState {
+    stream: Option<Stream>,
+    failures: u32,
+    retry_at: Option<std::time::Instant>,
+}
+
+/// Real nvidia-smi reader: ONE persistent child (`-lms 500`), read line by
+/// line; restarts on exit with backoff; killed on drop. `query` never spawns
+/// per tick. A line older than `timeout` counts as no reading (`None` → N/A).
 pub struct NvidiaSmi {
     pub exe: String,
     pub timeout: Duration,
+    state: std::sync::Mutex<StreamState>,
+}
+
+impl NvidiaSmi {
+    pub fn new(exe: impl Into<String>, timeout: Duration) -> Self {
+        Self {
+            exe: exe.into(),
+            timeout,
+            state: std::sync::Mutex::new(StreamState {
+                stream: None,
+                failures: 0,
+                retry_at: None,
+            }),
+        }
+    }
 }
 
 impl Default for NvidiaSmi {
     fn default() -> Self {
-        Self {
-            exe: "nvidia-smi".into(),
-            timeout: GPU_TIMEOUT,
-        }
+        Self::new("nvidia-smi", GPU_TIMEOUT)
     }
 }
 
 impl GpuQuery for NvidiaSmi {
     fn query(&self) -> Option<GpuOutput> {
-        run_with_timeout(&self.exe, &NVIDIA_SMI_ARGS, self.timeout)
+        use std::sync::atomic::Ordering;
+        use std::time::Instant;
+        let mut st = self.state.lock().ok()?;
+        if st
+            .stream
+            .as_ref()
+            .is_some_and(|s| s.latest.exited.load(Ordering::SeqCst))
+        {
+            st.stream = None; // drop kills + reaps
+            st.failures = st.failures.saturating_add(1);
+            st.retry_at = Some(Instant::now() + backoff_after(st.failures - 1));
+        }
+        if st.stream.is_none() {
+            if st.retry_at.is_some_and(|t| Instant::now() < t) {
+                return None;
+            }
+            match spawn_stream(&self.exe) {
+                Some(s) => st.stream = Some(s),
+                None => {
+                    st.failures = st.failures.saturating_add(1);
+                    st.retry_at = Some(Instant::now() + backoff_after(st.failures - 1));
+                    return None;
+                }
+            }
+        }
+        let latest = st.stream.as_ref()?.latest.clone();
+        drop(st);
+        // Fresh child: wait (bounded) for its first line.
+        let start = Instant::now();
+        loop {
+            if let Some(l) = latest.fresh(self.timeout) {
+                if let Ok(mut st) = self.state.lock() {
+                    st.failures = 0;
+                }
+                return Some(GpuOutput {
+                    success: true,
+                    stdout: l,
+                });
+            }
+            if latest.exited.load(Ordering::SeqCst) || start.elapsed() >= self.timeout {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -590,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn hw_loop_emits_then_waits_2s_until_stop() {
+    fn hw_loop_emits_then_waits_500ms_until_stop() {
         let cr = FakeCpuRam {
             primed: false,
             cpu: vec![],
@@ -609,7 +742,7 @@ mod tests {
             },
         );
         assert_eq!(n.get(), 3);
-        assert!(waits.iter().all(|d| *d == Duration::from_secs(2)));
+        assert!(waits.iter().all(|d| *d == Duration::from_millis(500)));
     }
 
     fn fake_cc(tz: &str) -> Option<String> {
@@ -658,11 +791,37 @@ mod tests {
     #[test]
     fn missing_gpu_exe_is_none() {
         // No real nvidia-smi: a nonexistent exe fails to spawn → None → "N/A".
-        let g = NvidiaSmi {
-            exe: "nw-hw-definitely-missing-exe-xyz".into(),
-            timeout: GPU_TIMEOUT,
-        };
+        let g = NvidiaSmi::new("nw-hw-definitely-missing-exe-xyz", GPU_TIMEOUT);
         assert_eq!(gpu_raw(g.query().as_ref()), "N/A");
+        // Backoff: second call within 1 s must not respawn (still None, fast).
+        let t = std::time::Instant::now();
+        assert!(g.query().is_none());
+        assert!(t.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn backoff_doubles_and_caps() {
+        let v: Vec<u64> = (0..8).map(|n| backoff_after(n).as_secs()).collect();
+        assert_eq!(v, [1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[test]
+    fn interval_is_500ms_and_stream_arg_matches() {
+        assert_eq!(HW_INTERVAL, Duration::from_millis(500));
+        assert_eq!(GPU_STREAM_MS, "500");
+    }
+
+    #[test]
+    fn latest_line_goes_stale() {
+        let l = Latest::default();
+        assert!(l.fresh(Duration::from_secs(1)).is_none());
+        *l.line.lock().unwrap() = Some((std::time::Instant::now(), "42".into()));
+        assert_eq!(l.fresh(Duration::from_secs(1)).as_deref(), Some("42"));
+        *l.line.lock().unwrap() = Some((
+            std::time::Instant::now() - Duration::from_secs(5),
+            "42".into(),
+        ));
+        assert!(l.fresh(Duration::from_secs(1)).is_none());
     }
 
     #[test]

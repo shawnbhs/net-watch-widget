@@ -184,6 +184,7 @@ pub fn checks_view(checks: &Value, cleared: bool) -> ChecksView {
         shown
             .filter(|c| truthy(c, k))
             .and_then(|c| field(c, k))
+            .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(dash)
     };
     let pick = |k: &str, yes: (&str, Tone), no: (&str, Tone)| match shown {
@@ -256,13 +257,13 @@ pub fn checks_view(checks: &Value, cleared: bool) -> ChecksView {
 }
 
 /// `LOOKUPS` pill names in order (App.jsx:1236-1242).
-pub const LOOKUPS: [&str; 5] = ["BGP", "IQPS", "Scam", "bgp.he", "Ping"];
+pub const LOOKUPS: [&str; 5] = ["BGP", "IPQS", "Scam", "bgp.he", "Ping"];
 
 /// `LOOKUPS` URL builder (App.jsx:1236-1242).
 pub fn lookup_url(name: &str, ip: &str) -> Option<String> {
     Some(match name {
         "BGP" => format!("https://bgpview.io/ip/{ip}"),
-        "IQPS" => {
+        "IPQS" => {
             format!("https://ipqualityscore.com/free-ip-lookup-proxy-vpn-test/lookup/{ip}")
         }
         "Scam" => format!("https://scamalytics.com/ip/{ip}"),
@@ -545,6 +546,7 @@ pub fn net_cards(s: &UiState, cx: &Cx, window: &mut Window, app: &mut App) -> An
     let ping = ping_cell.child(
         ping_card
             .py(sx(10.))
+            .child(CardHead::new("Ping").icon(SectionGlyph::Signal))
             .child(ping_target(1, net, cx, &t))
             .child(div().mt(sx(6.)))
             .child(ping_target(2, net, cx, &t)),

@@ -712,7 +712,7 @@ pub fn checks_once(
     dns_servers: impl FnOnce() -> Vec<String>,
 ) -> ChecksMsg {
     let res = fetch_vpn(http, ip);
-    let (hostname, city) = fetch_host(http, ip);
+    let (hostname, _city) = fetch_host(http, ip); // W6: hostname only, no city fallback
     let Some(res) = res else {
         return ChecksMsg::FAILED;
     };
@@ -722,7 +722,7 @@ pub fn checks_once(
         isp: if res.isp.is_empty() { res.org } else { res.isp },
         proxy: res.proxy,
         hosting: res.hosting,
-        host: if hostname.is_empty() { city } else { hostname },
+        host: hostname,
         dns,
         dns_leak: leak,
         score: net_score(pms(p1), loss1.into(), leak),

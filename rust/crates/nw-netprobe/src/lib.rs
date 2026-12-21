@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use parking_lot::Mutex;
 
+mod route;
+pub use route::{ROUTE_DEBOUNCE, RouteWatch, watch_route_changes};
+
 #[cfg(windows)]
 mod win;
 #[cfg(unix)]
@@ -232,6 +235,16 @@ pub fn ping_with(host: &str, count: u32, timeout_ms: u32) -> (String, u32) {
         Ok(rtts) => summarize_ping(&rtts),
         Err(_) => ("Err".into(), 100),
     }
+}
+
+/// C-ROUTE: ONE echo, RTT in ms, or None on loss / unresolvable host / ICMP failure.
+pub fn ping_fast(host: &str, timeout_ms: u32) -> Option<u32> {
+    let dest = resolve_v4(host)?;
+    echo_series(dest, 1, timeout_ms)
+        .ok()?
+        .into_iter()
+        .next()
+        .flatten()
 }
 
 fn resolve_v4(host: &str) -> Option<Ipv4Addr> {

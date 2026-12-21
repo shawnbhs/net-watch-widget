@@ -10,7 +10,8 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, BoxShadow, FocusHandle, FontWeight, IntoElement, KeyDownEvent, ParentElement,
+    AnyElement, App, BoxShadow, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement,
     Rgba, SharedString, Styled, TimedTransformation, Transformation, Window, div, prelude::*,
     relative, svg,
 };
@@ -725,6 +726,10 @@ pub fn picker_sheet(s: &UiState, cx: &Cx, window: &mut Window, app: &mut App) ->
     div()
         .id("ai-picker")
         .track_focus(&handle)
+        // The mini picker sits inside the tab row: a press here must not reach
+        // the row, which would start a window drag and, on release, swap the
+        // view (closing the sheet and dropping the draft before Save).
+        .on_mouse_down(MouseButton::Left, |_, _, a| a.stop_propagation())
         .on_key_down(move |e: &KeyDownEvent, w, a| {
             if let Some(act) = picker_key_action(&e.keystroke.key) {
                 a.stop_propagation();

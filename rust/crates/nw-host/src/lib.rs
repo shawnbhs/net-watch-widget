@@ -96,6 +96,16 @@ impl Host {
             .store(hwnd, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Gate handle for outbound non-probe egress (updater). Open only when the
+    /// egress is observed, verified OK and not Iranian (fail-closed).
+    pub fn egress_gate(&self) -> impl Fn() -> bool + Send + 'static {
+        let geo = self.shared.geo.clone();
+        move || {
+            let e = geo.egress_verdict();
+            e.generation.is_some() && e.ok && !e.iran && !e.blocked
+        }
+    }
+
     pub fn quit_requested(&self) -> bool {
         self.quit.load(Ordering::Relaxed)
     }

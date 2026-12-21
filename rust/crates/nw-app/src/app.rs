@@ -940,6 +940,8 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
     }
     let mut show_rx = Some(show_rx);
 
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel::<()>();
+    let wake_rx = std::sync::Arc::new(parking_lot::Mutex::new(wake_rx));
     let (mut st, host) = match &scenario {
         Some(name) => {
             let mut st = fixtures::by_name(name, now_ms()).unwrap_or_else(|| {
@@ -955,7 +957,14 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
                 picks: plan::load_picks(&plan::picks_path(&data_dir)),
                 ..Default::default()
             };
-            (st, Some(nw_host::start(HostOptions { cfg, fake })))
+            let wake_tx = parking_lot::Mutex::new(wake_tx);
+            let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {
+                let _ = wake_tx.lock().send(());
+            });
+            (
+                st,
+                Some(nw_host::start_with_wake(HostOptions { cfg, fake }, wake)),
+            )
         }
     };
 
@@ -1009,7 +1018,14 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
                         |p| p.exists(),
                     )
                 {
-                    v.updater = nw_updater::spawn(nw_updater::VelopackBackend::new(), || {}).ok();
+                    v.updater = v.host.as_ref().and_then(|h| {
+                        nw_updater::spawn(
+                            nw_updater::VelopackBackend::new(),
+                            h.egress_gate(),
+                            || {},
+                        )
+                        .ok()
+                    });
                 }
                 // 50 ms pump: bus -> state -> redraw.
                 cx.spawn(async move |this, cx| {
@@ -1018,14 +1034,20 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
                     let mut quiet = 0u32;
                     loop {
                         let ms = if quiet < 4 {
-                            16
+                            33
                         } else if quiet >= 20 {
-                            150
+                            250
                         } else {
                             50
                         };
+                        // Block off-thread until the host wakes us or the tick expires.
+                        let rx = wake_rx.clone();
                         cx.background_executor()
-                            .timer(Duration::from_millis(ms))
+                            .spawn(async move {
+                                let rx = rx.lock();
+                                let _ = rx.recv_timeout(Duration::from_millis(ms));
+                                while rx.try_recv().is_ok() {}
+                            })
                             .await;
                         let ok = this.update(cx, |v, cx| {
                             if v.host.as_ref().is_some_and(|h| h.quit_requested()) {

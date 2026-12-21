@@ -546,3 +546,46 @@ fn gather_joins_six_and_survives_a_dead_worker() {
         ("192.168.1.5", "192.168.1.1")
     );
 }
+
+/// The plain-http runflare answer is display-only: it never decides the egress.
+#[test]
+fn plain_http_ip2_never_sets_egress() {
+    assert!(
+        RF_URL.starts_with("http://"),
+        "revisit if runflare moves to https"
+    );
+    let mut st = NetState::default();
+    let c = st.apply(look("1.2.3.4", "5.6.7.8"), &Geo, "h1", "h2", NOW);
+    assert_eq!(c.egress.0, "1.2.3.4");
+    // Spoofed ip2 alone (primary failed) must not become the egress address.
+    let c = st.apply(look("Error", "5.6.7.8"), &Geo, "h1", "h2", NOW);
+    assert_ne!(c.egress.0, "5.6.7.8");
+}
+
+/// A server streaming far more than MAX_BODY yields None, not a huge String.
+#[test]
+fn oversized_body_is_capped() {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let t = std::thread::spawn(move || {
+        let (mut c, _) = l.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = c.read(&mut buf);
+        let _ = c.write_all(
+            b"HTTP/1.1 200 OK
+Connection: close
+
+",
+        );
+        let chunk = vec![b'a'; 16 * 1024];
+        for _ in 0..16 {
+            if c.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+    });
+    let h = UreqHttp::new();
+    assert_eq!(h.get_text(&format!("http://127.0.0.1:{port}/"), 5), None);
+    t.join().unwrap();
+}

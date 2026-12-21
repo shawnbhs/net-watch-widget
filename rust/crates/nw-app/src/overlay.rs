@@ -37,6 +37,8 @@ use serde_json::Value;
 pub const OVERLAY_TITLE: &str = "net-watch-rs overlay";
 /// Redraw + click-through poll period (JS overlay ran on rAF; 30 fps is enough).
 const TICK_MS: u64 = 33;
+/// Back-off period when no pet is shown/animating.
+const IDLE_TICK_MS: u64 = 150;
 
 // ── pure logic ──────────────────────────────────────────────────────────────
 
@@ -506,13 +508,13 @@ fn hwnd_of(window: &Window) -> Option<isize> {
 
 impl OverlayView {
     /// One 33 ms step. `false` = stop the loop.
-    fn step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<u64> {
         if self.dead {
-            return false;
+            return None;
         }
         let (wants, bounds) = {
             let Ok(p) = self.pets.try_borrow() else {
-                return true;
+                return Some(TICK_MS);
             };
             let sh = !self
                 .shim
@@ -537,7 +539,7 @@ impl OverlayView {
                 self.dead = true;
                 self.shared.release(self.id);
                 window.remove_window();
-                return false;
+                return None;
             }
             Step::Move => {
                 if let Some(h) = self.hwnd {
@@ -561,14 +563,19 @@ impl OverlayView {
                 self.click_through = Some(want);
             }
         }
-        cx.notify();
-        true
+        // Repaint only while something is shown; otherwise idle slowly.
+        if wants {
+            cx.notify();
+            Some(TICK_MS)
+        } else {
+            Some(IDLE_TICK_MS)
+        }
     }
 
-    /// One 40 ms Shimeji step. `false` = stop the loop.
-    fn shim_step(&mut self, cx: &mut Context<Self>) -> bool {
+    /// One Shimeji step. `None` = stop the loop, `Some(ms)` = next delay.
+    fn shim_step(&mut self, cx: &mut Context<Self>) -> Option<u64> {
         if self.dead {
-            return false;
+            return None;
         }
         let mut any = true;
         if let (Ok(p), Ok(mut s)) = (self.pets.try_borrow(), self.shim.try_borrow_mut()) {
@@ -578,8 +585,10 @@ impl OverlayView {
         }
         if any {
             cx.notify();
+            Some(SHIM_TICK_MS)
+        } else {
+            Some(IDLE_TICK_MS)
         }
-        true
     }
 }
 
@@ -717,24 +726,26 @@ impl Overlay {
         let task = cx.open_window(opts, move |window, cx| {
             cx.new(|cx: &mut Context<OverlayView>| {
                 cx.spawn_in(window, async move |this, cx| {
+                    let mut ms = TICK_MS;
                     loop {
                         cx.background_executor()
-                            .timer(Duration::from_millis(TICK_MS))
+                            .timer(Duration::from_millis(ms))
                             .await;
                         match this.update_in(cx, |v, w, cx| v.step(w, cx)) {
-                            Ok(true) => {}
+                            Ok(Some(next)) => ms = next,
                             _ => break,
                         }
                     }
                 })
                 .detach();
                 cx.spawn_in(window, async move |this, cx| {
+                    let mut ms = SHIM_TICK_MS;
                     loop {
                         cx.background_executor()
-                            .timer(Duration::from_millis(SHIM_TICK_MS))
+                            .timer(Duration::from_millis(ms))
                             .await;
                         match this.update_in(cx, |v, _w, cx| v.shim_step(cx)) {
-                            Ok(true) => {}
+                            Ok(Some(next)) => ms = next,
                             _ => break,
                         }
                     }

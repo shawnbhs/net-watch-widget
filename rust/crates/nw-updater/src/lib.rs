@@ -45,6 +45,8 @@ pub const CHANNEL: &str = "linux";
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// First quiet retry after an offline/blocked check; doubles, capped at [`CHECK_INTERVAL`].
 pub const RETRY_BASE: Duration = Duration::from_secs(2 * 60);
+/// Re-test the egress gate this often while it is closed (no request is sent).
+pub const GATE_RETRY: Duration = Duration::from_secs(30);
 /// Feed request timeout. Generous: GitHub is slow from Iran.
 pub const CHECK_TIMEOUT_MS: u64 = 90_000;
 /// Per-file download timeout (velopack's timeout is global per request, download.rs:100-104).
@@ -500,13 +502,14 @@ impl UpdaterHandle {
 /// flush state there.
 pub fn spawn<B: UpdateBackend>(
     backend: B,
+    egress_open: impl Fn() -> bool + Send + 'static,
     before_restart: impl FnMut() + Send + 'static,
 ) -> std::io::Result<UpdaterHandle> {
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (view_tx, view_rx) = mpsc::channel();
     thread::Builder::new()
         .name("nw-updater".into())
-        .spawn(move || worker(backend, before_restart, cmd_rx, view_tx))?;
+        .spawn(move || worker(backend, egress_open, before_restart, cmd_rx, view_tx))?;
     Ok(UpdaterHandle {
         cmds: cmd_tx,
         views: view_rx,
@@ -515,6 +518,7 @@ pub fn spawn<B: UpdateBackend>(
 
 fn worker<B: UpdateBackend>(
     mut backend: B,
+    egress_open: impl Fn() -> bool,
     mut before_restart: impl FnMut(),
     cmds: Receiver<UiCmd>,
     views: Sender<View>,
@@ -532,6 +536,11 @@ fn worker<B: UpdateBackend>(
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        // Egress closed (Iranian / unverified IP): send nothing, retry later.
+        if ev == Event::CheckDue && !egress_open() {
+            due = Instant::now() + GATE_RETRY;
+            continue;
+        }
         let mut next = Some(ev);
         while let Some(ev) = next.take() {
             let (nm, step) = m.transition(&ev);
@@ -550,6 +559,9 @@ fn worker<B: UpdateBackend>(
                     Ok(None) => Event::NoUpdate,
                     Err(f) => Event::CheckFailed(f),
                 }),
+                Some(Cmd::Download) if !egress_open() => Some(Event::DownloadFailed(
+                    Failure::Transient("egress closed".into()),
+                )),
                 Some(Cmd::Download) => {
                     let r = backend.download(&mut |p| {
                         let (nm, _) = m.transition(&Event::Progress(p));

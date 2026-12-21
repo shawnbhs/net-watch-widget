@@ -155,14 +155,37 @@ pub fn backoff_after(failures: u32) -> Duration {
 #[derive(Default)]
 struct Latest {
     line: std::sync::Mutex<Option<(std::time::Instant, String)>>,
+    /// Signalled by the reader thread on every line and on exit.
+    changed: std::sync::Condvar,
     exited: std::sync::atomic::AtomicBool,
 }
 
 impl Latest {
+    #[cfg(test)]
     fn fresh(&self, max_age: Duration) -> Option<String> {
         let g = self.line.lock().ok()?;
         let (t, l) = g.as_ref()?;
         (t.elapsed() <= max_age).then(|| l.clone())
+    }
+
+    /// Block (no polling) until a fresh line exists, the child exited, or
+    /// `timeout` elapsed. `None` = no reading.
+    fn wait_fresh(&self, max_age: Duration, timeout: Duration) -> Option<String> {
+        use std::sync::atomic::Ordering;
+        let deadline = std::time::Instant::now() + timeout;
+        let mut g = self.line.lock().ok()?;
+        loop {
+            if let Some((t, l)) = g.as_ref()
+                && t.elapsed() <= max_age
+            {
+                return Some(l.clone());
+            }
+            let left = deadline.checked_duration_since(std::time::Instant::now())?;
+            if self.exited.load(Ordering::SeqCst) || left.is_zero() {
+                return None;
+            }
+            g = self.changed.wait_timeout(g, left).ok()?.0;
+        }
     }
 }
 
@@ -209,8 +232,14 @@ fn spawn_stream(exe: &str) -> Option<Stream> {
             if let Ok(mut g) = l2.line.lock() {
                 *g = Some((std::time::Instant::now(), line));
             }
+            l2.changed.notify_all();
         }
-        l2.exited.store(true, Ordering::SeqCst);
+        // Hold the lock while flagging exit so a waiter between its `exited`
+        // check and its wait cannot miss the wakeup.
+        if let Ok(_g) = l2.line.lock() {
+            l2.exited.store(true, Ordering::SeqCst);
+        }
+        l2.changed.notify_all();
     });
     Some(Stream { child, latest })
 }
@@ -219,6 +248,11 @@ struct StreamState {
     stream: Option<Stream>,
     failures: u32,
     retry_at: Option<std::time::Instant>,
+    /// No NVIDIA GPU on this host (exe missing, or it exited without ever
+    /// printing a reading): never spawn nvidia-smi again this session.
+    no_gpu: bool,
+    /// A reading was ever received from the child.
+    ever_read: bool,
 }
 
 /// Real nvidia-smi reader: ONE persistent child (`-lms 500`), read line by
@@ -228,6 +262,8 @@ pub struct NvidiaSmi {
     pub exe: String,
     pub timeout: Duration,
     state: std::sync::Mutex<StreamState>,
+    /// Child spawn attempts (test seam: proves no re-spawn without a GPU).
+    spawns: std::sync::atomic::AtomicUsize,
 }
 
 impl NvidiaSmi {
@@ -239,7 +275,10 @@ impl NvidiaSmi {
                 stream: None,
                 failures: 0,
                 retry_at: None,
+                no_gpu: false,
+                ever_read: false,
             }),
+            spawns: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -255,12 +294,20 @@ impl GpuQuery for NvidiaSmi {
         use std::sync::atomic::Ordering;
         use std::time::Instant;
         let mut st = self.state.lock().ok()?;
+        if st.no_gpu {
+            return None;
+        }
         if st
             .stream
             .as_ref()
             .is_some_and(|s| s.latest.exited.load(Ordering::SeqCst))
         {
             st.stream = None; // drop kills + reaps
+            if !st.ever_read {
+                // Exited without a single reading: no usable NVIDIA GPU.
+                st.no_gpu = true;
+                return None;
+            }
             st.failures = st.failures.saturating_add(1);
             st.retry_at = Some(Instant::now() + backoff_after(st.failures - 1));
         }
@@ -268,34 +315,28 @@ impl GpuQuery for NvidiaSmi {
             if st.retry_at.is_some_and(|t| Instant::now() < t) {
                 return None;
             }
+            self.spawns.fetch_add(1, Ordering::SeqCst);
             match spawn_stream(&self.exe) {
                 Some(s) => st.stream = Some(s),
                 None => {
-                    st.failures = st.failures.saturating_add(1);
-                    st.retry_at = Some(Instant::now() + backoff_after(st.failures - 1));
+                    // Exe missing / not spawnable: no NVIDIA GPU, cache it.
+                    st.no_gpu = true;
                     return None;
                 }
             }
         }
         let latest = st.stream.as_ref()?.latest.clone();
         drop(st);
-        // Fresh child: wait (bounded) for its first line.
-        let start = Instant::now();
-        loop {
-            if let Some(l) = latest.fresh(self.timeout) {
-                if let Ok(mut st) = self.state.lock() {
-                    st.failures = 0;
-                }
-                return Some(GpuOutput {
-                    success: true,
-                    stdout: l,
-                });
-            }
-            if latest.exited.load(Ordering::SeqCst) || start.elapsed() >= self.timeout {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+        // Fresh child: block (bounded) until its first line arrives.
+        let line = latest.wait_fresh(self.timeout, self.timeout)?;
+        if let Ok(mut st) = self.state.lock() {
+            st.failures = 0;
+            st.ever_read = true;
         }
+        Some(GpuOutput {
+            success: true,
+            stdout: line,
+        })
     }
 }
 
@@ -317,26 +358,21 @@ pub fn run_with_timeout(exe: &str, args: &[&str], timeout: Duration) -> Option<G
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     // Reader thread so a chatty child never blocks on a full pipe.
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf);
+        let _ = done_tx.send(());
         buf
     });
-    let start = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) if start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
+    // The reader hits EOF when the child exits; wait for that with a timeout
+    // instead of polling `try_wait`.
+    let status = match done_rx.recv_timeout(timeout) {
+        Ok(()) => child.wait().ok(),
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
         }
     };
     let buf = reader.join().unwrap_or_default();
@@ -793,10 +829,57 @@ mod tests {
         // No real nvidia-smi: a nonexistent exe fails to spawn → None → "N/A".
         let g = NvidiaSmi::new("nw-hw-definitely-missing-exe-xyz", GPU_TIMEOUT);
         assert_eq!(gpu_raw(g.query().as_ref()), "N/A");
-        // Backoff: second call within 1 s must not respawn (still None, fast).
         let t = std::time::Instant::now();
         assert!(g.query().is_none());
         assert!(t.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn no_gpu_never_respawns() {
+        use std::sync::atomic::Ordering;
+        let g = NvidiaSmi::new("nw-hw-definitely-missing-exe-xyz", GPU_TIMEOUT);
+        for _ in 0..5 {
+            assert!(g.query().is_none());
+        }
+        assert_eq!(g.spawns.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn wait_fresh_wakes_on_line() {
+        let l = std::sync::Arc::new(Latest::default());
+        let l2 = l.clone();
+        let h = std::thread::spawn(move || {
+            l2.wait_fresh(Duration::from_secs(5), Duration::from_secs(5))
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        *l.line.lock().unwrap() = Some((std::time::Instant::now(), "7".into()));
+        l.changed.notify_all();
+        assert_eq!(h.join().unwrap().as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn wait_fresh_times_out_and_stops_on_exit() {
+        let l = Latest::default();
+        let t = std::time::Instant::now();
+        let r = l.wait_fresh(Duration::from_secs(1), Duration::from_millis(100));
+        assert!(r.is_none() && t.elapsed() >= Duration::from_millis(90));
+        l.exited.store(true, std::sync::atomic::Ordering::SeqCst);
+        let t = std::time::Instant::now();
+        assert!(
+            l.wait_fresh(Duration::from_secs(1), Duration::from_secs(5))
+                .is_none()
+        );
+        assert!(t.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn run_with_timeout_collects_and_kills() {
+        let me = std::env::current_exe().unwrap();
+        let me = me.to_str().unwrap();
+        // The test binary itself: `--list` exits fast with output.
+        let ok = run_with_timeout(me, &["--list"], Duration::from_secs(10)).unwrap();
+        assert!(ok.success && ok.stdout.contains("run_with_timeout_collects_and_kills"));
+        assert!(run_with_timeout("nw-hw-missing-exe-xyz", &[], Duration::from_secs(1)).is_none());
     }
 
     #[test]

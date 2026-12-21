@@ -116,18 +116,51 @@ impl ChildProc for RealChild {
         self.child.kill().map_err(|_| ())
     }
     fn wait(&mut self, grace: f64) -> bool {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(grace.max(0.0));
-        loop {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
-                self.exited = true;
-                return true;
-            }
-            if std::time::Instant::now() >= end {
-                return false;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+        let dur = std::time::Duration::from_secs_f64(grace.max(0.0));
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            self.exited = true;
+            return true;
         }
+        if block_until_exit(&self.child, dur) && matches!(self.child.try_wait(), Ok(Some(_))) {
+            self.exited = true;
+            return true;
+        }
+        false
     }
+}
+
+/// Block (no sleep-poll) until `child` exits or `dur` passes; `true` = exited.
+/// The child is not reaped here: the caller's `try_wait` does that.
+#[cfg(windows)]
+fn block_until_exit(child: &Child, dur: std::time::Duration) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    let ms = u32::try_from(dur.as_millis()).unwrap_or(u32::MAX - 1);
+    // SAFETY: the handle is owned by `child`, which outlives this call.
+    unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), ms) == WAIT_OBJECT_0 }
+}
+
+/// Unix: a helper thread blocks in `waitid(WNOWAIT)` (does not reap, so the
+/// pid cannot be reused) and signals over a channel; we `recv_timeout`.
+#[cfg(unix)]
+fn block_until_exit(child: &Child, dur: std::time::Duration) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pid = child.id();
+    std::thread::spawn(move || {
+        // SAFETY: zeroed siginfo_t is a valid out-param; WNOWAIT leaves the child unreaped.
+        let ok = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            ) == 0
+        };
+        let _ = tx.send(ok);
+    });
+    rx.recv_timeout(dur).unwrap_or(false)
 }
 
 /// Signal the child's process group (`setsid`/`process_group(0)` made the
@@ -273,6 +306,9 @@ impl WslPath for RealWslPath {
             return None; // unix: wsl.exe is never called
         }
         let arg = wslpath_arg(root);
+        if arg.starts_with('-') {
+            return None; // never let a path be parsed as a wsl/wslpath option
+        }
         let mut cmd = Command::new("wsl.exe");
         cmd.args(["wslpath", "-a", "-u", &arg])
             .stdin(std::process::Stdio::null())
@@ -284,28 +320,24 @@ impl WslPath for RealWslPath {
             cmd.creation_flags(0x0800_0000);
         }
         let mut child = cmd.spawn().ok()?;
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            match child.try_wait() {
-                Ok(Some(st)) => {
-                    if !st.success() {
-                        return None;
-                    }
-                    let mut out = String::new();
-                    use std::io::Read;
-                    child.stdout.take()?.read_to_string(&mut out).ok()?;
-                    let s = out.trim().to_string();
-                    return (!s.is_empty()).then_some(s);
-                }
-                Ok(None) if std::time::Instant::now() < end => {
-                    std::thread::sleep(std::time::Duration::from_millis(50))
-                }
-                _ => {
-                    let _ = child.kill();
-                    return None;
-                }
-            }
+        let mut stdout = child.stdout.take()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut out = String::new();
+            let _ = stdout.read_to_string(&mut out); // EOF == process exit
+            let _ = tx.send(out);
+        });
+        let Ok(out) = rx.recv_timeout(std::time::Duration::from_secs(10)) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
+        if !child.wait().ok()?.success() {
+            return None;
         }
+        let s = out.trim().to_string();
+        (!s.is_empty()).then_some(s)
     }
 }
 
@@ -371,5 +403,17 @@ mod unix_tests {
         assert_eq!(c.poll(), Ok(None));
         c.kill_tree().unwrap();
         assert!(c.wait(5.0));
+    }
+}
+
+#[cfg(test)]
+mod arg_tests {
+    use super::*;
+
+    #[test]
+    fn leading_dash_root_is_not_passed_to_wsl() {
+        // On non-Windows to_wsl is always None; on Windows the guard trips.
+        assert_eq!(RealWslPath.to_wsl(Path::new("-d evil")), None);
+        assert!(wslpath_arg(Path::new("-x")).starts_with('-'));
     }
 }

@@ -319,7 +319,7 @@ Supply a token instead: export GH_TOKEN, or opt in to reading it from 'gh auth t
 /// [`crate::GhCli`] so tests never spawn anything.
 pub struct GhOutput {
     pub code: i32,
-    pub stdout: String,
+    pub stdout: zeroize::Zeroizing<String>,
 }
 
 /// aicredsources.py:673-711 — explicit opt-in only; `None` runner = gh unavailable.

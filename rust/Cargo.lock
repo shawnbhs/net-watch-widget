@@ -4150,6 +4150,7 @@ dependencies = [
  "tempfile",
  "time",
  "toml 1.2.3+spec-1.1.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -4347,7 +4348,6 @@ name = "nw-policy"
 version = "0.2.0"
 dependencies = [
  "fastrand",
- "httpdate",
  "log",
  "nw-core",
  "parking_lot",

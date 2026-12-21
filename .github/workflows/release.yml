@@ -110,7 +110,8 @@ jobs:
         run: |
           OUT=dist
           [ "${{ matrix.channel }}" = linux ] && OUT=dist/vpk
-          vpk upload github --repoUrl "$REPO_URL" --publish --tag "v$VER" \
+          # --merge: the three channels share one release; the first creates it.
+          vpk upload github --repoUrl "$REPO_URL" --publish --merge --tag "v$VER" \
             --channel "${{ matrix.channel }}" --outputDir "$OUT" --token "$GH_TOKEN"
 
       - name: Collect fixed-name assets

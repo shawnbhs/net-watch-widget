@@ -375,6 +375,18 @@ impl AppView {
             dirty = true;
         }
         crate::logger::check();
+        // The OS move loop swallows the mouse-up; end the drag on release,
+        // and keep the frost hidden while the window is still being carried.
+        if let Some(sh) = self.sh.as_mut()
+            && sh.drag.is_some_and(|d| d.os)
+        {
+            if nw_winctl::left_button_down() == Some(false) {
+                self.drag_end(cx);
+                dirty = true;
+            } else {
+                sh.moved_at = Instant::now();
+            }
+        }
         dirty |= self.st.tick(now);
         dirty |= self.pets.borrow_mut().tick(now);
         dirty |= self.pets_jobs(cx);
@@ -615,11 +627,28 @@ impl AppView {
         }
         let Some(sh) = self.sh.as_mut() else { return };
         let Some(d) = sh.drag.as_mut() else { return };
+        if d.os {
+            return;
+        }
         let Some(cur) = nw_winctl::cursor_pos() else {
             return;
         };
         let Some(mut msg) = d.step(cur) else { return };
         let wr = nw_winctl::window_rect(sh.hwnd).unwrap_or_default();
+        // Past the slop: let the OS move loop drag the window. It tracks the
+        // cursor at the compositor rate and handles the DPI hop between
+        // monitors itself; hand-posted SetWindowPos stuttered behind it.
+        if nw_winctl::begin_os_move(sh.hwnd) {
+            d.os = true;
+            msg["dx"] = json!(0);
+            msg["dy"] = json!(0);
+            sh.state.drag(&msg, wr.pos());
+            if sh.state.on_window_move() {
+                sh.panes.hide_all();
+            }
+            sh.moved_at = Instant::now();
+            return;
+        }
         // Absolute placement under the grip (relative deltas got lost while
         // the deferred SetWindowPos lagged, and broke on a DPI resize).
         let to = d.target(cur, wr.size());
@@ -644,6 +673,14 @@ impl AppView {
         // The click that ends a drag must not toggle anything (App.jsx).
         sh.swallow.arm(now_ms() as i64);
         let wr = nw_winctl::window_rect(sh.hwnd).unwrap_or_default();
+        if d.os {
+            // The OS loop ate the moves: record the drop point for tab snap.
+            sh.moved_at = Instant::now();
+            if let Some(c) = nw_winctl::cursor_pos() {
+                let at = json!({"dx": 0, "dy": 0, "x": c.x.round(), "y": c.y.round()});
+                sh.state.drag(&at, wr.pos());
+            }
+        }
         let fx = sh.state.drag_end(wr, &nw_winctl::displays());
         self.run_fx(fx, cx);
     }

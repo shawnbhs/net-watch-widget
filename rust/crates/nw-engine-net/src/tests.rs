@@ -563,3 +563,16 @@ fn watcher_callback_wakes_the_net_cycle() {
     inner.shared.stop.set();
     let _ = h.join();
 }
+
+#[test]
+fn hold_masks_short_ping_loss() {
+    let mut h = Hold::default();
+    assert_eq!(h.feed(None), None, "nothing to hold yet");
+    assert_eq!(h.feed(Some(40)), Some(40));
+    for _ in 0..HOLD_MISSES {
+        assert_eq!(h.feed(None), Some(40), "a lost echo keeps the last reply");
+    }
+    assert_eq!(h.feed(None), None, "a real outage still shows ?");
+    assert_eq!(h.feed(Some(9)), Some(9));
+    assert_eq!(h.feed(None), Some(9), "miss counter resets on a reply");
+}

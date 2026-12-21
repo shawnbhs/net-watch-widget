@@ -304,6 +304,14 @@ pub fn dpi_at(_: Point) -> u32 {
     with(|c| Some(xft_dpi(c))).unwrap_or(0)
 }
 
+/// The OS move loop is Windows-only here; drag moves by hand.
+pub fn begin_os_move(_: Hwnd) -> bool {
+    false
+}
+pub fn left_button_down() -> Option<bool> {
+    None
+}
+
 pub fn cursor_pos() -> Option<Point> {
     with(|c| {
         let q = c.c.query_pointer(c.root).ok()?.reply().ok()?;

@@ -157,6 +157,14 @@ pub fn dpi_for(h: Hwnd) -> u32 {
 }
 
 /// Mouse position, physical px top-left (scaled by the screen under the cursor).
+/// The OS move loop is Windows-only here; drag moves by hand.
+pub fn begin_os_move(_: Hwnd) -> bool {
+    false
+}
+pub fn left_button_down() -> Option<bool> {
+    None
+}
+
 pub fn cursor_pos() -> Option<Point> {
     let mtm = MainThreadMarker::new()?;
     let mh = main_h(mtm)?;

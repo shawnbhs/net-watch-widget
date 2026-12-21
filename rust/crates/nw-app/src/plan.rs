@@ -129,6 +129,9 @@ pub struct Drag {
     /// is placed absolutely under the cursor from it, so deferred moves never
     /// lose deltas and a DPI resize across monitors keeps the grip in place.
     pub grip: (f64, f64),
+    /// The OS move loop owns the window now (Windows); the app only waits
+    /// for the button release to run drag-end.
+    pub os: bool,
 }
 
 impl Drag {
@@ -144,6 +147,7 @@ impl Drag {
             last: at,
             moved: false,
             slop: mode == Mode::Mini,
+            os: false,
             grip: (
                 frac(at.x, window.x, window.width),
                 frac(at.y, window.y, window.height),

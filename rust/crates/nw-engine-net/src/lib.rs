@@ -95,6 +95,31 @@ struct FastMsg {
     gw: String,
 }
 
+/// A single lost echo must not flash "?": keep the last reply for up to
+/// `HOLD_MISSES` consecutive misses (~1.5 s at the 500 ms fast loop).
+const HOLD_MISSES: u8 = 3;
+
+#[derive(Default)]
+struct Hold {
+    last: Option<u32>,
+    miss: u8,
+}
+
+impl Hold {
+    fn feed(&mut self, v: Option<u32>) -> Option<u32> {
+        if v.is_some() {
+            self.last = v;
+            self.miss = 0;
+            return v;
+        }
+        self.miss = self.miss.saturating_add(1);
+        if self.miss > HOLD_MISSES {
+            self.last = None;
+        }
+        self.last
+    }
+}
+
 fn ms_label(v: Option<u32>) -> String {
     v.map_or_else(|| "?".into(), |n| format!("{n} ms"))
 }
@@ -261,12 +286,14 @@ impl Inner {
 
     /// W6 C-FAST: 500 ms loop, both pings in parallel (1 echo each).
     fn fast_loop(self: &Arc<Self>) {
+        let (mut h1, mut h2) = (Hold::default(), Hold::default());
         while !self.shared.stop.is_set() {
             let (p1, p2) = std::thread::scope(|s| {
                 let a = s.spawn(|| self.fx.ping_fast(&self.host1));
                 let b = self.fx.ping_fast(&self.host2);
                 (a.join().ok().flatten(), b)
             });
+            let (p1, p2) = (h1.feed(p1), h2.feed(p2));
             let m = FastMsg {
                 ping1: ms_label(p1),
                 ping1_ms: p1,

@@ -64,6 +64,16 @@ pub fn scale_for(hwnd: Hwnd) -> f64 {
 pub fn cursor_pos() -> Option<Point> {
     sys::cursor_pos()
 }
+/// Hand the drag to the OS move loop (Windows `SC_MOVE|HTCAPTION`): smooth,
+/// cursor-locked, and DPI-correct across monitors. Posted, so it never
+/// re-enters gpui's wndproc. `false` = not supported here, keep moving by hand.
+pub fn begin_os_move(hwnd: Hwnd) -> bool {
+    sys::begin_os_move(hwnd)
+}
+/// Left mouse button state; `None` where it cannot be read.
+pub fn left_button_down() -> Option<bool> {
+    sys::left_button_down()
+}
 /// Every monitor: physical bounds + work area, stable id, label, primary.
 /// `id` = GDI device name (`\\.\DISPLAY1`); `label` = EDID friendly name via
 /// `QueryDisplayConfig`, else the adapter's monitor string, else the id.
@@ -553,6 +563,27 @@ mod sys {
         alive(h).map_or(0, |w| unsafe { GetDpiForWindow(w) })
     }
 
+    pub fn begin_os_move(h: Hwnd) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_SYSCOMMAND};
+        /// SC_MOVE | HTCAPTION: the "drag by caption" move loop.
+        const SC_DRAGMOVE: usize = 0xF012;
+        let Some(w) = alive(h) else { return false };
+        // SAFETY: `w` is live; a posted message runs later, outside any borrow.
+        unsafe { PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_DRAGMOVE), LPARAM(0)) }.is_ok()
+    }
+
+    pub fn left_button_down() -> Option<bool> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+        // SAFETY: plain reads of global input state.
+        let vk = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+            0x02
+        } else {
+            0x01
+        };
+        Some(unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0)
+    }
+
     pub fn cursor_pos() -> Option<Point> {
         let mut p = POINT::default();
         // SAFETY: `p` is a valid out-pointer.
@@ -945,6 +976,12 @@ mod sys {
         0
     }
     pub fn cursor_pos() -> Option<Point> {
+        None
+    }
+    pub fn begin_os_move(_: Hwnd) -> bool {
+        false
+    }
+    pub fn left_button_down() -> Option<bool> {
         None
     }
     pub fn foreground() -> Option<Hwnd> {

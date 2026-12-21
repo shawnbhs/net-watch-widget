@@ -52,7 +52,7 @@ fn kinds(v: &[Value]) -> Vec<&str> {
 fn start_order_hello_cached_ai_then_ready() {
     let d = tempfile::tempdir().unwrap();
     let h = fake_host(d.path());
-    let (got, ok) = until(&h, 3.0, |m| t(m) == "ready");
+    let (got, ok) = until(&h, 10.0, |m| t(m) == "ready");
     assert!(ok, "{:?}", kinds(&got));
     let k = kinds(&got);
     assert_eq!(k[0], "hello");
@@ -66,7 +66,13 @@ fn start_order_hello_cached_ai_then_ready() {
 fn fake_engine_state_reduces_to_ready_with_net() {
     let d = tempfile::tempdir().unwrap();
     let h = fake_host(d.path());
-    let (got, ok) = until(&h, 3.0, |m| t(m) == "hw");
+    // `ready` and `hw` race on slow runners (macOS CI): wait for both.
+    let seen = std::cell::Cell::new((false, false));
+    let (got, ok) = until(&h, 10.0, |m| {
+        let (r, w) = seen.get();
+        seen.set((r || t(m) == "ready", w || t(m) == "hw"));
+        seen.get() == (true, true)
+    });
     assert!(ok, "{:?}", kinds(&got));
     let mut st = nw_ui_state::UiState::default();
     for m in &got {
@@ -82,21 +88,21 @@ const IPS_OK: [&str; 2] = ["203.0.113.47", "203.0.113.88"];
 fn fake_answers_commands() {
     let d = tempfile::tempdir().unwrap();
     let h = fake_host(d.path());
-    until(&h, 3.0, |m| t(m) == "hw");
+    until(&h, 10.0, |m| t(m) == "hw");
     h.ui.send(json!({"cmd": "checks"}));
-    let (got, ok) = until(&h, 3.0, |m| t(m) == "checks" && m["loading"] != true);
+    let (got, ok) = until(&h, 10.0, |m| t(m) == "checks" && m["loading"] != true);
     assert!(ok, "{:?}", kinds(&got));
     assert!(got.iter().any(|m| t(m) == "checks" && m["loading"] == true));
     h.ui.send(json!({"cmd": "net_toggle"}));
-    let (got, ok) = until(&h, 3.0, |m| t(m) == "netstate" && m["busy"] == false);
+    let (got, ok) = until(&h, 10.0, |m| t(m) == "netstate" && m["busy"] == false);
     assert!(ok && got.iter().any(|m| t(m) == "netstate" && m["busy"] == true));
     h.ui.send(json!({"cmd": "ai_account_remove", "id": "acc-claude-1"}));
-    let (got, ok) = until(&h, 3.0, |m| t(m) == "ai_accounts");
+    let (got, ok) = until(&h, 10.0, |m| t(m) == "ai_accounts");
     let last = got.last().unwrap();
     assert!(ok && last["note"] == "removed");
     assert!(!last["accounts"].to_string().contains("acc-claude-1"));
     h.ui.send(json!({"cmd": "refresh"}));
-    assert!(until(&h, 3.0, |m| t(m) == "net").1);
+    assert!(until(&h, 10.0, |m| t(m) == "net").1);
     h.shutdown();
 }
 
@@ -104,9 +110,9 @@ fn fake_answers_commands() {
 fn gate_refusal_is_ai_error_and_not_forwarded_verbs_dropped() {
     let d = tempfile::tempdir().unwrap();
     let h = fake_host(d.path());
-    until(&h, 3.0, |m| t(m) == "hw");
+    until(&h, 10.0, |m| t(m) == "hw");
     h.ui.send(json!({"cmd": "ai_account_rename", "id": 5}));
-    let (got, ok) = until(&h, 3.0, |m| t(m) == "ai_error");
+    let (got, ok) = until(&h, 10.0, |m| t(m) == "ai_error");
     assert!(ok, "{:?}", kinds(&got));
     let e = got.last().unwrap();
     assert_eq!(e["cmd"], "ai_account_rename");

@@ -11,9 +11,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, BoxShadow, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement,
-    Rgba, SharedString, Styled, TimedTransformation, Transformation, Window, div, prelude::*,
-    relative, svg,
+    ParentElement, Rgba, SharedString, Styled, TimedTransformation, Transformation, Window, div,
+    prelude::*, relative, svg,
 };
 use nw_ui_kit::motion::SPIN;
 use nw_ui_kit::theme::{radius, size, space, tabular, white};

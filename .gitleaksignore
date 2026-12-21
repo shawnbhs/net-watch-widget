@@ -1,0 +1,2 @@
+# Fixed WebSocket handshake nonce (Sec-WebSocket-Key) in a local demo script, not a secret.
+6ecd12cf215631892114bd7dd63b93117e55d676:app/scripts/demo_sidecar.py:generic-api-key:203

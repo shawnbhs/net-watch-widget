@@ -187,7 +187,7 @@ class _Cdp:
         deadline = time.time() + 30
         while True:
             try:
-                targets = json.load(urllib.request.urlopen(
+                targets = json.load(urllib.request.urlopen(  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected  # fixed http://127.0.0.1 URL, only the int port varies
                     "http://127.0.0.1:%d/json/list" % port, timeout=2))
                 page = next(t for t in targets if t.get("type") == "page"
                             and "index.html" in t.get("url", ""))

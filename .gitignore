@@ -17,17 +17,8 @@ ip_bar_log.txt
 *_log.txt
 *.log
 
-# ── Python ────────────────────────────────────────────────────────────────────
-__pycache__/
-*.py[cod]
-*.pyo
-.venv/
-venv/
-env/
-*.egg-info/
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
+# ── Rust ──
+target/
 
 # ── Local backups and old revisions ───────────────────────────────────────────
 # Working copies kept beside the script; history belongs in git, not in files.

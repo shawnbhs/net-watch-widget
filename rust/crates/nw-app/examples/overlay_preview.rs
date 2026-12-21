@@ -26,7 +26,7 @@ fn now_ms() -> f64 {
 }
 
 fn main() {
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../app/assets/pets");
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../assets/pets");
     let secs: u64 = preview::arg("--secs")
         .and_then(|s| s.parse().ok())
         .unwrap_or(4);

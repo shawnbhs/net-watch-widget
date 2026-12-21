@@ -230,3 +230,29 @@ fn surface_and_rise() {
         Some(Duration::from_millis(130))
     );
 }
+
+#[test]
+fn picker_pins_every_account_incl_expired_and_persists() {
+    let mut s = fx("picker_open");
+    s.sc.ai = serde_json::json!({"accounts": [
+        {"id": "a1", "provider": "claude", "label": "Work", "usage": {"session_pct": 10.0, "week_pct": 20.0}},
+        {"id": "a2", "provider": "claude", "label": "Old", "error": "LOGIN_EXPIRED:claude", "needs_login": true},
+        {"id": "a3", "provider": "copilot", "label": "Off", "error": "offline (timeout)"}
+    ]});
+    s.picks = vec![];
+    s.picks_draft = None;
+    let rows = picker_rows(&s, NOW);
+    let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["a1", "a2", "a3"], "every account is pinnable");
+    let mut d = draft_of(&s);
+    for r in &rows {
+        d = toggle_pick(&d, &r.id);
+    }
+    assert_eq!(d.len(), 3);
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("mini-ai.json");
+    let json = nw_uilogic::picker::save_mini_ai(&d);
+    std::fs::write(&p, &json).unwrap();
+    let back = nw_uilogic::picker::load_mini_ai(std::fs::read_to_string(&p).ok().as_deref());
+    assert_eq!(back, d);
+}

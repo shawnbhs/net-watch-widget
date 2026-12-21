@@ -519,7 +519,7 @@ fn print_kv(io: &mut Io, data: &Map<String, Value>, now: f64) {
 /// aiacct.py:639 `cmd_usage`. Geo gate + HTTP are injected.
 pub fn usage(io: &mut Io, c: &Ctx, net: &Net, id: &str) -> i32 {
     if !net.allowed {
-        io.p("AI requests blocked: no verified non-Iran egress");
+        io.p("usage is not available from the CLI: it reads cached usage only and makes no network requests. Open the Net Watch widget to see live usage.");
         return EXIT_FAIL;
     }
     let a = match resolve(io, c, id) {

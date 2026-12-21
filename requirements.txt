@@ -1,3 +1,0 @@
-# The widget's only third-party dependency. Everything else (tkinter,
-# urllib, winreg, json, socket) is in the Python standard library.
-psutil>=5.9.0

@@ -2,9 +2,9 @@ name: ci
 
 on:
   push:
-    branches: [rust-gpui-rewrite, main]
+    branches: [main]
   pull_request:
-    branches: [rust-gpui-rewrite, main]
+    branches: [main]
 
 permissions:
   contents: read

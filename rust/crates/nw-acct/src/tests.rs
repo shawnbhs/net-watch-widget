@@ -151,7 +151,10 @@ fn usage_gate_providers_import_doctor_repair() {
     let (c, o, _) = r.run(&["usage", "abc"], "");
     assert_eq!(
         (c, o.trim()),
-        (1, "AI requests blocked: no verified non-Iran egress")
+        (
+            1,
+            "usage is not available from the CLI: it reads cached usage only and makes no network requests. Open the Net Watch widget to see live usage."
+        )
     );
     let (c, o, _) = r.run(&["providers", "--hints"], "");
     assert_eq!(c, 0);

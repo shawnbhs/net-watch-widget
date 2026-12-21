@@ -1,7 +1,7 @@
 //! Pets screen preview: `cargo run -p nw-screen-pets --example preview_pets --
 //! [--scenario pets_settings|full|overlay] [--shot <png>]`. FAKE data only: the
 //! roster is built here and written to a temp dir; sprites come from
-//! `app/assets/pets`.
+//! `assets/pets`.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ fn now_ms() -> f64 {
 }
 
 fn assets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../app/assets/pets")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../assets/pets")
 }
 
 fn main() {

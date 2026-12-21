@@ -2152,3 +2152,20 @@ fn wake_on_verdict_back_to_ok_is_not_manual() {
     assert!(start.elapsed().as_secs() < 5);
     assert!(!h.ai.shared.ai_now.is_set());
 }
+
+#[test]
+fn closed_egress_keeps_every_account_row_stale_and_sends_nothing() {
+    let h = H::new();
+    let a = h.add("claude", "a", claude_cred(T0 + 7200.0, "SECRET-R1"), None);
+    let b = h.add("claude", "b", claude_cred(T0 + 7200.0, "SECRET-R2"), None);
+    h.ai.shared.geo.set_egress("2.57.3.1", "IR");
+    let (rows, requested) = h.core.poll_accounts_due(false, AI_REFRESH_LEAD);
+    assert!(!requested);
+    assert_eq!(rows.len(), 2, "no account dropped while egress is closed");
+    for id in [&a, &b] {
+        let r = rows.iter().find(|r| r["id"] == json!(id)).expect("row");
+        assert_eq!(r["stale"], json!(true));
+        assert_eq!(r["error"], json!("VPN required"));
+    }
+    assert_eq!(h.http.count(""), 0);
+}

@@ -338,3 +338,22 @@ fn smoke_dns_servers_shape() {
     assert!(v.len() <= 3);
     assert!(v.iter().all(|s| s.parse::<Ipv4Addr>().is_ok()));
 }
+
+#[test]
+fn pick_gateway_skips_route_print_when_table_answered() {
+    let boom = || panic!("route print must not run");
+    assert_eq!(
+        pick_gateway((Some("10.0.0.1".into()), Some(4)), boom),
+        "10.0.0.1"
+    );
+    assert_eq!(pick_gateway((None, Some(4)), boom), "?");
+}
+
+#[test]
+fn pick_gateway_falls_back_only_without_route() {
+    assert_eq!(
+        pick_gateway((None, None), || Some("192.168.1.1".into())),
+        "192.168.1.1"
+    );
+    assert_eq!(pick_gateway((None, None), || None), "?");
+}

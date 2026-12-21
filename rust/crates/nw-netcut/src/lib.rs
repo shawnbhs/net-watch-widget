@@ -32,8 +32,7 @@ pub use unix::{CmdRunner, Platform, UnixNetCut};
 // ---------------------------------------------------------------- config
 
 /// core.py:2448-2451 default for `NET_SKIP`.
-pub const NET_SKIP_DEFAULT: &str =
-    "hyper-v;vmware;virtualbox;openvpn;tap-windows;wintun;bluetooth;loopback;wan miniport;teredo";
+pub const NET_SKIP_DEFAULT: &str = "hyper-v;vmware;virtualbox;openvpn;tap-windows;wintun;bluetooth;loopback;wan miniport;teredo;vethernet;vpn;wireguard;tailscale;zerotier;anyconnect;fortinet;nordlynx";
 /// core.py:2440 default file name under the home dir.
 pub const NET_STATE_FILE_NAME: &str = ".ipbar_net_state.json";
 /// core.py:2455 `_ps` timeout.

@@ -243,8 +243,21 @@ pub fn vpn_chip(net: &Value) -> (Vpn, &'static str, &'static str) {
 }
 
 /// Ping text + tone (`...`/faint before the first reading).
+///
+/// BETTER than Electron: a failed probe reads `?` for one 500 ms tick, which
+/// flashed during a drag. An unreadable ping falls to `...`, never `?`.
 pub fn ping(net: &Value) -> (String, Tone) {
-    pick_ping(Some(net).filter(|n| !n.is_null()))
+    let (t, tone) = pick_ping(Some(net).filter(|n| !n.is_null()));
+    if t.trim() == "?" {
+        let p2 = net.get("ping2").and_then(Value::as_str).map(str::trim);
+        return match p2 {
+            Some(p) if p != "?" && !p.is_empty() => {
+                (p.to_string(), nw_uilogic::format::ping_tone(Some(p)))
+            }
+            _ => ("\u{2026}".into(), Tone::Faint),
+        };
+    }
+    (t, tone)
 }
 
 fn tone_rgba(t: &Theme, tone: Tone) -> Rgba {

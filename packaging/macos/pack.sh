@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: pack.sh VERSION OUTDIR   (macOS only; run on macos-latest in CI)
-# Env: ICON_SRC (png >=1024px, default app/assets/app-icon.png, falls back to a pet icon)
+# Env: ICON_SRC (png >=1024px, default assets/app-icon.png, falls back to a pet icon)
 #      VPK_ARGS (extra vpk pack args, e.g. signing flags)
 set -euo pipefail
 VERSION="${1:?usage: pack.sh VERSION OUTDIR}"
@@ -22,8 +22,8 @@ lipo -create -output "$WORK/net-watch" \
   "$TD/aarch64-apple-darwin/release/net-watch" "$TD/x86_64-apple-darwin/release/net-watch"
 
 # 2. icns from png (sips + iconutil)
-ICON_SRC="${ICON_SRC:-$ROOT/app/assets/app-icon.png}"
-[[ -f "$ICON_SRC" ]] || ICON_SRC="$ROOT/app/assets/pets/chicken/icon.png"
+ICON_SRC="${ICON_SRC:-$ROOT/assets/app-icon.png}"
+[[ -f "$ICON_SRC" ]] || ICON_SRC="$ROOT/assets/pets/chicken/icon.png"
 IS="$WORK/net-watch.iconset"; mkdir "$IS"
 for S in 16 32 128 256 512; do
   sips -z $S $S "$ICON_SRC" --out "$IS/icon_${S}x${S}.png" >/dev/null
@@ -35,7 +35,7 @@ iconutil -c icns "$IS" -o "$WORK/net-watch.icns"
 APP="$WORK/NetWatch.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/assets"
 cp "$WORK/net-watch" "$APP/Contents/MacOS/net-watch"; chmod +x "$APP/Contents/MacOS/net-watch"
-cp -R "$ROOT/app/assets/pets" "$APP/Contents/Resources/assets/pets"
+cp -R "$ROOT/assets/pets" "$APP/Contents/Resources/assets/pets"
 cp "$WORK/net-watch.icns" "$APP/Contents/Resources/net-watch.icns"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@BUILD@/$BUILD/g" "$HERE/Info.plist" > "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"

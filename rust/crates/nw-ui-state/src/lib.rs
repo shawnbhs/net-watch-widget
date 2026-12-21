@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use nw_uilogic::commands::Commands;
-use nw_uilogic::sidecar::{SidecarState, reduce};
+use nw_uilogic::sidecar::{SidecarState, reduce_in_place};
 use nw_uilogic::usage::Pick;
 use serde_json::Value;
 
@@ -226,7 +226,7 @@ impl UiState {
             self.merge_fast(msg);
             return;
         }
-        self.sc = reduce(&self.sc, msg);
+        reduce_in_place(&mut self.sc, msg);
         self.cmds.on_message(msg, now_ms);
         if msg.get("t").and_then(Value::as_str) == Some("net") {
             let s = |k: &str| {

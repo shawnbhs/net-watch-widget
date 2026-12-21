@@ -275,8 +275,18 @@ mod sys {
         format!("net-watch-{}", s.trim_matches('_'))
     }
 
+    /// Short, stable socket file name. macOS caps `sun_path` at 104 bytes and
+    /// its temp dir alone is ~50, so the readable stem would overflow `bind`.
+    pub fn sock_name(name: &str) -> String {
+        // FNV-1a 32-bit: deterministic across processes (unlike std's hasher).
+        let h = name.bytes().fold(0x811c_9dc5_u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
+        format!("nw-{h:08x}.sock")
+    }
+
     fn sock_path(name: &str) -> Option<PathBuf> {
-        Some(dir()?.join(format!("{}.sock", stem(name))))
+        Some(dir()?.join(sock_name(name)))
     }
 
     pub fn create_mutex(name: &str) -> Lock {
@@ -384,6 +394,16 @@ mod tests {
         drop(guard);
         assert!(!signal_show(name), "stale socket refuses");
         assert!(matches!(acquire(name), Instance::First(_)));
+    }
+
+    /// macOS `sun_path` is 104 bytes: the socket name must stay short and stable.
+    #[cfg(unix)]
+    #[test]
+    fn unix_sock_name_is_short_and_stable() {
+        let a = sys::sock_name(&show_event_name(MUTEX_NAME));
+        assert_eq!(a, sys::sock_name(&show_event_name(MUTEX_NAME)));
+        assert_ne!(a, sys::sock_name("other"));
+        assert_eq!(a.len(), "nw-00000000.sock".len());
     }
 
     /// #14: without XDG_RUNTIME_DIR the fallback is a per-user 0700 dir.

@@ -307,15 +307,16 @@ mod tests {
         let cb: Callback = Arc::new(move || {
             n2.fetch_add(1, Ordering::SeqCst);
         });
-        let (tx, h) = spawn_debouncer(Duration::from_millis(40), cb).unwrap();
+        // Burst sent back to back: a slow CI runner must not stretch the gaps
+        // past the window (macOS runners fired twice with 5 ms sleeps).
+        let (tx, h) = spawn_debouncer(Duration::from_millis(150), cb).unwrap();
         for _ in 0..5 {
             tx.send(()).unwrap();
-            thread::sleep(Duration::from_millis(5));
         }
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(600));
         assert_eq!(n.load(Ordering::SeqCst), 1);
         tx.send(()).unwrap();
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(600));
         assert_eq!(n.load(Ordering::SeqCst), 2);
         drop(tx);
         h.join().unwrap();

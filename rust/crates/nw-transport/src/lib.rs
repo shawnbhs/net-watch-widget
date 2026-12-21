@@ -160,6 +160,7 @@ pub fn allowed(geo: &dyn GeoEvidenceProvider, clock: &dyn Clock, generation: Opt
 
 // ------------------------------------------------------------ URL guard
 
+#[derive(Debug)]
 enum Stop {
     Denied,
     /// Python exception type name; never a message.
@@ -477,8 +478,14 @@ fn find_header<'a>(h: &'a [(String, String)], name: &str) -> Option<&'a str> {
     h.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
 
+/// Largest response body accepted; vendor/MITM-controlled lengths never size an allocation past it.
+const MAX_BODY: usize = 8 << 20;
+
 fn read_exact_or_incomplete<R: Read>(r: &mut R, n: usize, out: &mut Vec<u8>) -> Result<(), Stop> {
     let start = out.len();
+    if n > MAX_BODY.saturating_sub(start) {
+        return Err(Stop::Err("BodyTooLarge"));
+    }
     out.resize(start + n, 0);
     r.read_exact(&mut out[start..]).map_err(|e| match e.kind() {
         io::ErrorKind::UnexpectedEof => Stop::Err("IncompleteRead"),
@@ -547,7 +554,12 @@ fn read_response<R: BufRead>(r: &mut R, method: &str) -> Result<Response, Stop> 
         b
     } else {
         let mut b = Vec::new();
-        r.read_to_end(&mut b).map_err(|e| Stop::Err(io_name(&e)))?;
+        r.take(MAX_BODY as u64 + 1)
+            .read_to_end(&mut b)
+            .map_err(|e| Stop::Err(io_name(&e)))?;
+        if b.len() > MAX_BODY {
+            return Err(Stop::Err("BodyTooLarge"));
+        }
         b
     };
     let raw = String::from_utf8_lossy(&body).into_owned();

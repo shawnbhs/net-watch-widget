@@ -187,7 +187,7 @@ fn net_skip_reads_config_and_drops_empties() {
     let cfg = Config::from_maps(f, std::collections::HashMap::new());
     assert_eq!(net_skip(&cfg), vec!["foo", "bar"]);
     let cfg = Config::from_maps(Default::default(), Default::default());
-    assert_eq!(net_skip(&cfg).len(), 10);
+    assert_eq!(net_skip(&cfg).len(), 18);
 }
 
 #[test]

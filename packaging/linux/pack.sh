@@ -8,7 +8,7 @@ mkdir -p "$OUTDIR"; OUTDIR=$(cd "$OUTDIR" && pwd)
 (cd "$REPO/rust" && cargo build --release -p nw-app -j "${JOBS:-4}")
 STAGE=$OUTDIR/stage/net-watch; rm -rf "$OUTDIR/stage"; mkdir -p "$STAGE/assets" "$STAGE/icons"
 cp "$CARGO_TARGET_DIR/release/net-watch" "$STAGE/"
-cp -r "$REPO/app/assets/pets" "$STAGE/assets/pets"
+cp -r "$REPO/assets/pets" "$STAGE/assets/pets"
 cp "$HERE/net-watch.desktop" "$STAGE/"
 cp "$HERE"/icons/net-watch-*.png "$STAGE/icons/"
 cp "$HERE/icons/net-watch-256.png" "$STAGE/net-watch.png"

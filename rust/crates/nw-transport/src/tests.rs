@@ -1019,3 +1019,35 @@ fn stalled_read_keeps_overall_timeout() {
     let r = request_with(&d, &call, &ArcGeo(shared), &FixedClock(NOW));
     assert_eq!((r.status, r.raw.as_str()), (0, "TimeoutError"));
 }
+
+#[test]
+fn oversized_bodies_rejected_without_allocation() {
+    fn run(raw: Vec<u8>) -> Result<Response, Stop> {
+        read_response(&mut io::Cursor::new(raw), "GET")
+    }
+    let err = |r: Result<Response, Stop>| matches!(r, Err(Stop::Err("BodyTooLarge")));
+    let chunked = || b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    // Content-Length far beyond the cap: rejected before any buffer is sized.
+    let v = b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\n\r\nx".to_vec();
+    assert!(err(run(v)));
+    // Chunk size beyond the cap.
+    let mut v = chunked();
+    v.extend_from_slice(b"ffffffffff\r\n");
+    assert!(err(run(v)));
+    // Chunked total over the cap across several chunks.
+    let mut v = chunked();
+    for _ in 0..3 {
+        v.extend_from_slice(b"400000\r\n");
+        v.extend(std::iter::repeat_n(b'a', 0x40_0000));
+        v.extend_from_slice(b"\r\n");
+    }
+    assert!(err(run(v)));
+    // No length: read-to-EOF is capped too.
+    let mut v = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+    v.extend(std::iter::repeat_n(b'a', MAX_BODY + 1));
+    assert!(err(run(v)));
+    // Exactly MAX_BODY is still fine.
+    let mut v = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+    v.extend(std::iter::repeat_n(b'a', MAX_BODY));
+    assert_eq!(run(v).unwrap().raw.len(), MAX_BODY);
+}

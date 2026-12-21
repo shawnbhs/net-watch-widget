@@ -1,4 +1,4 @@
-//! Species manifest, built from `app/assets/pets` exactly like
+//! Species manifest, built from `assets/pets` exactly like
 //! `app/electron/pets.js getManifest` (F6 §1.2).
 
 use std::collections::HashMap;

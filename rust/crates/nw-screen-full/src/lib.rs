@@ -345,7 +345,7 @@ fn card(
         c = c.rise(d);
     }
     let wrap = div()
-        .id(SharedString::from(format!("{id}-cell")))
+        .id((id, 0usize))
         .flex()
         .flex_col()
         .min_w_0()

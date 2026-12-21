@@ -171,3 +171,11 @@ fn click_gesture_real_click_only() {
     g.down(0.0, 0.0, 0.0, 0.0, t0);
     assert!(!g.up(5.0, 0.0, 0.0, 0.0, ms(1)));
 }
+
+#[test]
+fn failed_probe_never_flashes_question_mark() {
+    // red before: ping1 "?" drew as "?" for a tick.
+    assert_eq!(ping(&json!({"ping1": "?", "ping2": "?"})).0, "\u{2026}");
+    assert_eq!(ping(&json!({"ping1": "?", "ping2": "41 ms"})).0, "41 ms");
+    assert_eq!(ping(&json!({"ping1": "23 ms"})).0, "23 ms");
+}

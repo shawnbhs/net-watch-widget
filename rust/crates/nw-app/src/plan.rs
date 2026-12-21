@@ -380,7 +380,7 @@ fn linux_layout(
 }
 
 /// Pet GIFs: `NET_WATCH_ASSETS`, then `<exe_dir>/assets/pets` (installed),
-/// then the repo's `app/assets/pets` (dev build).
+/// then the repo's `assets/pets` (dev build).
 pub fn pets_assets(env: Option<String>, exe_dir: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
     if let Some(e) = env.filter(|e| !e.is_empty()) {
         return PathBuf::from(e);
@@ -389,7 +389,7 @@ pub fn pets_assets(env: Option<String>, exe_dir: &Path, exists: impl Fn(&Path) -
     if exists(&installed) {
         return installed;
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app/assets/pets")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/pets")
 }
 
 /// Where `--smoke` reports success.
@@ -668,7 +668,7 @@ mod tests {
             pets_assets(None, Path::new("C:/app"), |_| true),
             Path::new("C:/app").join("assets").join("pets")
         );
-        assert!(pets_assets(None, Path::new("C:/app"), |_| false).ends_with("app/assets/pets"));
+        assert!(pets_assets(None, Path::new("C:/app"), |_| false).ends_with("assets/pets"));
         assert_eq!(
             smoke_file(Path::new("T")),
             Path::new("T").join("net-watch-smoke-ok.txt")

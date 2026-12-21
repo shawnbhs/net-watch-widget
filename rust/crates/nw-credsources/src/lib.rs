@@ -122,7 +122,7 @@ impl GhCli for SystemGh {
     fn auth_token(&self, exe: &str, timeout_secs: u64) -> Result<GhOutput, String> {
         use std::io::Read;
         use std::process::{Command, Stdio};
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         let mut cmd = Command::new(exe);
         cmd.args(["auth", "token"])
             .stdin(Stdio::null())
@@ -134,27 +134,25 @@ impl GhCli for SystemGh {
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         let mut child = cmd.spawn().map_err(|e| format!("{:?}", e.kind()))?;
-        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-        // ponytail: stdout read after exit — a token is far below the pipe buffer.
-        loop {
-            match child.try_wait() {
-                Ok(Some(st)) => {
-                    let mut s = String::new();
-                    if let Some(mut o) = child.stdout.take() {
-                        let _ = o.read_to_string(&mut s);
-                    }
-                    return Ok(GhOutput {
-                        code: st.code().unwrap_or(-1),
-                        stdout: s,
-                    });
-                }
-                Ok(None) if Instant::now() > deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("TimeoutExpired".into());
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(e) => return Err(format!("{:?}", e.kind())),
+        let mut pipe = child.stdout.take().ok_or("NoStdout")?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut s = zeroize::Zeroizing::new(String::new());
+            let _ = pipe.read_to_string(&mut s); // EOF == process exit
+            let _ = tx.send(s);
+        });
+        match rx.recv_timeout(Duration::from_secs(timeout_secs)) {
+            Ok(stdout) => {
+                let st = child.wait().map_err(|e| format!("{:?}", e.kind()))?;
+                Ok(GhOutput {
+                    code: st.code().unwrap_or(-1),
+                    stdout,
+                })
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err("TimeoutExpired".into())
             }
         }
     }

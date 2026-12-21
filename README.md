@@ -2,8 +2,14 @@
 
 An always-on-top desktop widget that answers, at a glance:
 **am I on the VPN, is the connection healthy, and how much of my AI plan is
-left?** It runs on Windows, Linux and macOS, and it is a single native Rust
+left?** It runs on Windows, Linux and macOS and is a single native Rust
 program: no Python, no Node, no browser engine to install.
+
+> **Version 0.2.0 is the first Rust-only release.** The old Electron + React
+> app and its Python sidecar are gone from the tree. They stay reachable in git
+> history under the tag `legacy-electron-python`. See
+> [What changed in 0.2.0](#what-changed-in-020--migrating-from-the-old-electron-app)
+> and the [CHANGELOG](CHANGELOG.md).
 
 It has three views of the same data, and you move between them with a click:
 
@@ -30,12 +36,12 @@ Always the newest stable release, straight from GitHub Releases:
 
 | OS | Recommended | Alternative |
 |---|---|---|
-| Windows 10 / 11 | [`NetWatch-win-Setup.exe`](https://github.com/shawnbhs/net-watch-widget/releases/latest/download/NetWatch-win-Setup.exe) | — |
+| Windows 10 / 11 | [`NetWatch-win-Setup.exe`](https://github.com/shawnbhs/net-watch-widget/releases/latest/download/NetWatch-win-Setup.exe) | `NetWatch-win-Portable.zip` (on the release page) |
+| macOS 12+ | [`NetWatch-osx-Setup.pkg`](https://github.com/shawnbhs/net-watch-widget/releases/latest/download/NetWatch-osx-Setup.pkg) | [`NetWatch-macos.zip`](https://github.com/shawnbhs/net-watch-widget/releases/latest/download/NetWatch-macos.zip) |
 | Linux (x86_64) | [`NetWatch-linux.AppImage`](https://github.com/shawnbhs/net-watch-widget/releases/latest/download/NetWatch-linux.AppImage) | [`net-watch-linux-x86_64.tar.gz`](https://github.com/shawnbhs/net-watch-widget/releases/latest/download/net-watch-linux-x86_64.tar.gz) |
-| macOS | [`NetWatch-osx-Setup.pkg`](https://github.com/shawnbhs/net-watch-widget/releases/latest/download/NetWatch-osx-Setup.pkg) | [`NetWatch-macos.zip`](https://github.com/shawnbhs/net-watch-widget/releases/latest/download/NetWatch-macos.zip) |
 
-All releases and release notes: <https://github.com/shawnbhs/net-watch-widget/releases>.
-Step-by-step instructions per OS: [docs/download/INSTALL.md](docs/download/INSTALL.md).
+All releases: <https://github.com/shawnbhs/net-watch-widget/releases>.
+Step-by-step per OS: [docs/download/INSTALL.md](docs/download/INSTALL.md).
 
 ### First run
 
@@ -44,23 +50,45 @@ The builds are **not code-signed yet**, so each OS warns you once.
 - **Windows** — SmartScreen shows "Windows protected your PC". Click
   **More info**, then **Run anyway**.
 - **macOS** — Gatekeeper blocks the first launch. **Right-click** the app (or
-  the `.pkg`), choose **Open**, then confirm **Open** again.
-- **Linux** — make the AppImage executable (`chmod +x NetWatch-linux.AppImage`)
-  and run it. **X11 is recommended.** Under **Wayland** the desktop does not
-  let ordinary apps stay on top or become click-through, so those two features
-  are limited (see [INSTALL.md](docs/download/INSTALL.md#linux)).
+  the `.pkg`), choose **Open**, then confirm **Open** again. It is a menu-bar
+  style app with no Dock icon.
+- **Linux** — `chmod +x NetWatch-linux.AppImage`, then run it. **X11 is
+  recommended.** Under pure **Wayland** always-on-top, click-through and window
+  placement are limited (see [INSTALL.md](docs/download/INSTALL.md#x11-vs-wayland)).
 
 ### Updates
 
-- **In the app:** when a newer stable release exists, the widget shows
+- **In the app:** when a newer stable release exists the widget shows
   **Update available — Accept**. Accepting downloads it from GitHub and
-  restarts the widget.
+  restarts the widget. Updates are delivered by [Velopack](https://velopack.io)
+  through three channels (`win`, `linux`, `osx`), one per OS.
 - **Manually:** download the file for your OS from
   [Releases](https://github.com/shawnbhs/net-watch-widget/releases/latest)
-  and install it over the old one. Your settings are kept.
+  and install it over the old one. Settings are kept.
+- The Windows portable zip and a plain `cargo run` build have no installer, so
+  in-app update is unavailable there; download the new file instead.
 
-Only stable releases are offered. Nothing is sent to GitHub except the
-download request itself.
+Only stable releases are offered. The update check reads the GitHub Releases
+feed only.
+
+---
+
+## Languages & tech stack
+
+The repository is Rust. GitHub's language bar after the cleanup shows:
+
+| Language | Where | Why |
+|---|---|---|
+| **Rust** (all application code) | `rust/`, 42 crates, edition 2024 | the whole app, CLI, updater, migration tool |
+| Shell | `packaging/linux/*.sh`, `packaging/macos/pack.sh` | build AppImage / tarball / `.app` + `.pkg` |
+| PowerShell | `packaging/windows/pack.ps1` | build the Windows installer |
+| YAML | `.github/workflows/*.yml` | CI, security scans, release |
+
+No JavaScript, TypeScript, Python or HTML remains in the source tree. Main
+building blocks (versions pinned in `rust/Cargo.toml`): **GPUI** (`gpui`,
+`gpui_platform`) for the UI, **Velopack** for install and update, `ureq` +
+`rustls` for HTTPS, `rusqlite` (bundled SQLite), `windows` (Win32), `x11rb`
+(Linux), `objc2` (macOS), `keyring`, `clap`.
 
 ---
 
@@ -73,15 +101,14 @@ download request itself.
 - [Configuration](#configuration)
 - [AI usage tracking](#ai-usage-tracking)
 - [Multiple AI accounts](#multiple-ai-accounts)
-- [Moving from the Electron version](#moving-from-the-electron-version)
+- [What changed in 0.2.0 / migrating from the old Electron app](#what-changed-in-020--migrating-from-the-old-electron-app)
 - [Building from source](#building-from-source)
-- [Troubleshooting](#troubleshooting)
+- [Architecture](#architecture)
 - [Privacy and security](#privacy-and-security)
-- [Legacy (Electron) version](#legacy-electron-version)
+- [Troubleshooting](#troubleshooting)
 - [License](#license)
 
 ---
-
 ## What it shows
 
 **Mini bar** — a tab docked to an edge of the screen, out of the way of
@@ -287,7 +314,7 @@ no-op — the network is left exactly as it was.
 
 Virtual adapters are left alone: hypervisor switches (disabling one takes your
 VMs and containers offline with it) and VPN tunnel adapters (their client owns
-them). See `NET_SKIP` in `.env.example` to adjust the exclusions.
+them). Set `NET_SKIP` in `.env` to adjust the exclusions.
 
 If the adapters ever stay down — a crash mid-toggle, a declined restore — this
 puts them back from an **Administrator** PowerShell:
@@ -445,6 +472,7 @@ Press **Make your own…** in the Pets card, then:
 
 You can also build that folder by hand and copy it into `<app data>/pets/`.
 
+
 ---
 
 ## Configuration
@@ -452,23 +480,26 @@ You can also build that folder by hand and copy it into `<app data>/pets/`.
 Everything is optional. **The widget runs correctly with no configuration at
 all.** To change something, put a `.env` file (`KEY=VALUE` lines) in
 the **same folder as the executable** (`net-watch` / `net-watch.exe`; inside
-`NetWatch.app/Contents/MacOS/` on macOS); restart the widget after editing it. A `.env` value wins over the
-process environment, which wins over the default.
+`NetWatch.app/Contents/MacOS/` on macOS); restart the widget after editing it.
+A `.env` value wins over the process environment, which wins over the default.
 
 | Key | Default | What it does |
 |---|---|---|
 | `CLAUDE_CRED_PATHS` | `~/.claude/.credentials.json` | Where to find the Claude CLI's stored login |
 | `CODEX_CRED_PATHS` | `~/.codex/auth.json` | Where to find the Codex CLI's stored login |
-| `PING_HOST_1` | `1.1.1.1` | First latency target |
-| `PING_HOST_2` | `8.8.8.8` | Second latency target |
-| `LOG_FILE` | `~/ip_bar_log.txt` | Where IP changes are logged |
+| `PING_HOST_1` / `PING_HOST_2` | `1.1.1.1` / `8.8.8.8` | Latency targets |
+| `NET_SKIP` | virtual / VPN adapters | Adapters the network button leaves alone |
+| `AI_ACCOUNTS_FILE` | `<app data>/accounts.json` | Move the account vault |
+| `AI_LOGIN_CMD_CLAUDE` / `AI_LOGIN_CMD_CODEX` | auto-discovered | Command used for in-app sign-in |
+| `NET_WATCH_FULLSCREEN_HIDE` | on | `0` keeps the widget visible over full-screen apps |
+| `WIDGET_SCALE_PRIMARY` / `WIDGET_SCALE_SECONDARY` | `0.85` / `1.0` | Size multiplier per monitor (read from the process environment) |
 
 Credential keys accept several paths separated by `;`; the copy whose token
-expires latest wins. `~` and `%VARIABLES%` are expanded.
-[`.env.example`](.env.example) lists every key with its default.
+expires latest wins. `~` and `%VARIABLES%` are expanded. Where each key is
+read: `nw-core` (the `.env` loader), `nw-netprobe`, `nw-credsources`,
+`nw-netcut`, `nw-login`, `nw-shelllogic`, `nw-ppi`.
 
 ---
-
 ## AI usage tracking
 
 If you use the **Claude Code** or **OpenAI Codex** CLI, the widget shows how
@@ -760,37 +791,66 @@ widget, and the import is retried.
 
 ---
 
-## Moving from the Electron version
 
-Install the new version. It runs **side by side** with the old one and keeps its
-own data folder (`net-watch-rs`), so the old install is untouched until you
-migrate. The migration:
+---
 
-- finds the old install: the `NetWatch` / `IPBar` autostart entries, the
-  `IPBar Watchdog` scheduled task, the `NET_WATCH_PYTHON` variable and the old
-  data folder `net-watch-ui`;
-- shows a **dry-run plan** first, then applies it with a backup and a rollback
-  file;
-- imports your exported pets and mini-bar AI choice (the old widget writes
-  `export-for-rust.json`);
-- switches autostart to the new app.
+## What changed in 0.2.0 / migrating from the old Electron app
 
-**Your data is kept.** The migration never deletes user data (accounts, logs,
-settings): the old folder stays where it is, and you can remove the old app by
-hand once you are happy.
+**What changed**
+
+- The app is one Rust binary, `net-watch`. The Electron + React UI and the
+  Python data process (sidecar) were removed. Python and Node are no longer
+  needed, and `install.ps1` is gone.
+- Windows, macOS and Linux share one codebase (the old app was Windows only).
+- Install and update go through Velopack (see [Download](#download)).
+- Pet assets moved to `assets/pets`.
+- Data folder is now `net-watch-rs` (old: `net-watch-ui`): Windows
+  `%APPDATA%\net-watch-rs`, macOS `~/Library/Application Support/net-watch-rs`,
+  Linux `$XDG_CONFIG_HOME/net-watch-rs` or `~/.config/net-watch-rs`.
+- The old `aiacct` tool is now `net-watch acct <verb>`.
+
+**Your data is kept.** The new app runs side by side with the old one and never
+deletes the old data folder.
+
+**Autostart moves.** The old install registers autostart as an `IPBar` /
+`NetWatch` value under the Windows `Run` key and an `IPBar Watchdog` scheduled
+task, plus the `NET_WATCH_PYTHON` user variable. Run the migration to switch
+to the new exe:
+
+```sh
+net-watch migrate detect            # what old install was found
+net-watch migrate plan              # dry run, changes nothing
+net-watch migrate apply --yes       # backs up, applies, writes a rollback file
+net-watch migrate rollback FILE     # undo with that rollback file
+```
+
+`apply` refuses to run without `--yes`. It stops old Net Watch `electron.exe`
+/ `pythonw.exe` processes, removes the old Run values, task and variable,
+imports `export-for-rust.json` (pets and the mini-bar AI choice, when the old
+widget wrote it) and saves a rollback file under `migration/` in the app data
+folder. Deleting the old data folder is listed as *optional* and `apply` never
+does it. Code: `rust/crates/nw-migrate`.
+
+**Account CLI.** `net-watch acct <verb>`: `list`, `show`, `add`, `remove`,
+`rename`, `import`, `usage`, `providers`, `doctor`, `repair`. It never prints a
+credential value. Details: [docs/multi-account-login.md](docs/multi-account-login.md).
+
+**Need the old app?** `git checkout legacy-electron-python` (Windows 10/11,
+Python and Node needed to build it).
 
 ---
 
 ## Building from source
 
-You need Rust **1.100.1** (stable) with `clippy` and `rustfmt`; `rustup` reads
-`rust/rust-toolchain.toml`.
+You need a stable Rust toolchain (`rust/rust-toolchain.toml` selects `stable`
+with `clippy` and `rustfmt`). The workspace is edition 2024.
 
 ```sh
 git clone https://github.com/shawnbhs/net-watch-widget.git
 cd net-watch-widget/rust
-cargo build --release -p nw-app
+cargo build --release -p nw-app      # produces target/release/net-watch
 cargo run --release -p nw-app
+cargo test --workspace
 ```
 
 **Linux** needs X11/Wayland and font development packages, for example on
@@ -802,15 +862,34 @@ sudo apt install build-essential pkg-config libx11-dev libxcb1-dev \
   libfreetype-dev libssl-dev libasound2-dev libvulkan-dev
 ```
 
-The authoritative list is in `.github/workflows/ci.yml`; if a build asks for a
-missing library, check there. **macOS** needs Xcode (Metal shader compiler).
-**Windows** needs the MSVC build tools.
+The authoritative list is `.github/workflows/ci.yml`. **macOS** needs Xcode
+(Metal shader compiler). **Windows** needs the MSVC build tools.
 
-CI runs `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-and `cargo test --workspace`.
+CI (Windows, Ubuntu, macOS) runs `cargo fmt --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo test --workspace`. Packaging scripts live in `packaging/`; releasing is
+described in [docs/RELEASE.md](docs/RELEASE.md).
 
 ---
 
+## Architecture
+
+Cargo workspace `rust/Cargo.toml`, 42 crates under `rust/crates`. The only
+binary is `net-watch` (crate `nw-app`).
+
+| Role | Crates |
+|---|---|
+| Binary and host | `nw-app` (GPUI shell, CLI routing), `nw-host` (headless engine host), `nw-bus` (in-process bus replacing the old sidecar pipe), `nw-ui-state` (the one state object screens read) |
+| Screens | `nw-screen-mini`, `nw-screen-compact`, `nw-screen-full`, `nw-screen-ai`, `nw-screen-accounts`, `nw-screen-chrome`, `nw-screen-pets` |
+| UI toolkit and logic | `nw-ui-kit` (glass design system on GPUI), `nw-uilogic`, `nw-shelllogic`, `nw-ppi` (per-monitor physical pixel density) |
+| Window and OS | `nw-winctl` (window control), `nw-winshell` (autostart, notifications), `nw-netcut` (network kill-switch), `nw-hw` (CPU/RAM/GPU) |
+| Network engine | `nw-engine-net`, `nw-netprobe`, `nw-lookup`, `nw-geo`, `nw-transport` (AI-only HTTPS boundary) |
+| AI engine | `nw-engine-ai`, `nw-providers`, `nw-policy`, `nw-credsources`, `nw-login`, `nw-billing` |
+| Accounts and secrets | `nw-vault`, `nw-secrets`, `nw-acct` (`net-watch acct`) |
+| Pets | `nw-pets-engine`, `nw-shimeji`, `nw-shimeji-expr`, `nw-petmaker`, `nw-petgen` |
+| Shared, update, migrate | `nw-core` (config and shared contracts), `nw-updater` (Velopack), `nw-migrate` (`net-watch migrate`) |
+
+Each crate's `//!` doc in `src/lib.rs` states its purpose.
 
 ---
 
@@ -818,8 +897,12 @@ and `cargo test --workspace`.
 
 - **No telemetry.** Nothing about you is sent anywhere except the public API
   requests listed below, all of which you can see in the source.
+- **Iranian IP means no vendor requests.** The AI geo gate (`nw-geo`) fails
+  closed: if the exit IP is in an Iranian range or cannot be verified, no AI
+  vendor request is sent (the UI shows `VPN required`). Connect your VPN and
+  press Refresh.
 - **No secrets in this repo.** `.env` is git-ignored, and the widget has no API key of its own.
-- **Secrets at rest** are sealed: Windows DPAPI, or a key held in the macOS Keychain / Linux Secret Service.
+- **Secrets at rest** are sealed (`nw-secrets`): Windows DPAPI, or a key held in the macOS Keychain / Linux Secret Service.
 - **Update checks** read the GitHub Releases feed only.
 - **Tokens are never logged, copied, or transmitted anywhere except the
   provider's own token endpoint** — `platform.claude.com` and
@@ -831,12 +914,7 @@ and `cargo test --workspace`.
 - Two enrichment endpoints are plain HTTP because their free tier offers no
   HTTPS. They receive only a public IP address — never a credential — and
   their answers feed display fields only.
-- Every scheme is checked before a request is opened, so no code path can be
-  turned into a local file read.
 - CI runs `cargo audit`, `cargo deny` and a full-history `gitleaks` scan.
-
----
-
 
 ---
 
@@ -867,25 +945,6 @@ a blocked one. Connect your VPN and hit Refresh.
 own gateway instead.
 
 ---
-
-## Legacy (Electron) version
-
-The earlier version (Electron + React + a Python data process, Windows only) is
-being replaced by the Rust app above. To build it you need Windows 10/11,
-Python 3.9+ and Node.js 20+:
-
-```powershell
-git clone https://github.com/shawnbhs/net-watch-widget.git
-cd net-watch-widget
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-The installer checks Python and Node, pins `NET_WATCH_PYTHON`, installs `psutil`,
-builds the UI (first run downloads Electron, about 100 MB), creates `.env`,
-registers autostart and starts it. Re-running is safe; `-ExecutionPolicy Bypass`
-applies to that one command only. Remove it with `install.ps1 -Uninstall`. Its
-data lives in `%APPDATA%\net-watch-ui`.
-
 ---
 
 ## License

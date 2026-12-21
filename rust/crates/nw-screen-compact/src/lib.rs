@@ -6,6 +6,7 @@
 //! tones, which line shows, which Action a click sends) is a pure helper with
 //! `#[test]`s in `tests.rs`.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -317,7 +318,7 @@ fn card(
         c = c.rise(d);
     }
     let wrap = div()
-        .id(SharedString::from(format!("{id}-cell")))
+        .id((id, 0usize))
         .flex()
         .flex_col()
         .min_w_0()
@@ -328,7 +329,16 @@ fn card(
 /// Keyed 1 s ticker state (`useClock`, App.jsx:414-421).
 struct Ticker {
     sec: i64,
+    /// Clock text, rebuilt once per second (not per frame).
+    text: SharedString,
     _task: Option<Task<()>>,
+}
+
+/// `ai_rows` result, rebuilt only when the AI data, the picks or the second
+/// change (reset countdowns move per second).
+struct AiCache {
+    key: Option<(Value, Vec<Pick>, i64)>,
+    rows: Rc<Vec<AiRow>>,
 }
 
 /// The local clock text. Keeps itself current: once per displayed second it
@@ -346,6 +356,7 @@ impl RenderOnce for LocalClock {
         let sec = epoch_secs(now);
         let st = window.use_keyed_state("title-clock-tick", app, |_, _| Ticker {
             sec: i64::MIN,
+            text: SharedString::default(),
             _task: None,
         });
         if st.read(app).sec != sec {
@@ -355,11 +366,14 @@ impl RenderOnce for LocalClock {
                 ex.timer(Duration::from_millis(wait)).await;
                 let _ = cx.update(|w, _| w.refresh());
             });
+            let text = SharedString::from(clock_text(now, local_offset_secs(now)));
             st.update(app, |tk, _| {
                 tk.sec = sec;
+                tk.text = text;
                 tk._task = Some(task);
             });
         }
+        let text = st.read(app).text.clone();
         // A fixed slot (min 62px): the 9→10 and am→pm width changes never
         // move the window (App.jsx:871-881).
         div()
@@ -370,7 +384,7 @@ impl RenderOnce for LocalClock {
             .text_size(sx(size::ROW_VALUE))
             .font_features(tabular())
             .text_color(t.ink_2)
-            .child(glass_text(clock_text(now, local_offset_secs(now)), &t))
+            .child(glass_text(text, &t))
     }
 }
 
@@ -433,9 +447,35 @@ fn vpn_el(net: &Value, t: &Theme) -> Option<AnyElement> {
 
 /// The compact AI block (`CompactAi`, App.jsx:2094-2163). `picker` is the
 /// sheet shown below the row while `s.sheet == Sheet::Picker`.
-fn compact_ai(s: &UiState, now_ms: f64, picker: Option<AnyElement>, cx: &Cx, t: &Theme) -> Div {
+fn compact_ai(
+    s: &UiState,
+    now_ms: f64,
+    picker: Option<AnyElement>,
+    cx: &Cx,
+    window: &mut Window,
+    app: &mut App,
+    t: &Theme,
+) -> Div {
     let picking = s.sheet == Sheet::Picker;
-    let rows = ai_rows(&s.sc.ai, &s.picks, now_ms);
+    let sec = epoch_secs(now_ms);
+    let cache = window.use_keyed_state("c-ai-rows", app, |_, _| AiCache {
+        key: None,
+        rows: Rc::new(Vec::new()),
+    });
+    let fresh = cache
+        .read(app)
+        .key
+        .as_ref()
+        .is_some_and(|(a, p, k)| *k == sec && *a == s.sc.ai && *p == s.picks);
+    if !fresh {
+        let rows = Rc::new(ai_rows(&s.sc.ai, &s.picks, now_ms));
+        let key = Some((s.sc.ai.clone(), s.picks.clone(), sec));
+        cache.update(app, |c, _| {
+            c.key = key;
+            c.rows = rows;
+        });
+    }
+    let rows = cache.read(app).rows.clone();
     let body = if rows.is_empty() {
         div()
             .flex_1()
@@ -450,10 +490,10 @@ fn compact_ai(s: &UiState, now_ms: f64, picker: Option<AnyElement>, cx: &Cx, t: 
             .flex_1()
             .min_w_0()
             .gap(sx(8.))
-            .children(rows.into_iter().enumerate().map(|(ri, row)| {
-                let id = row.id;
+            .children(rows.iter().enumerate().map(|(ri, row)| {
+                let id = row.id.clone();
                 div().flex().min_w_0().gap(sx(12.)).children(
-                    row.meters.into_iter().enumerate().map(move |(mi, m)| {
+                    row.meters.iter().cloned().enumerate().map(move |(mi, m)| {
                         Meter::new(
                             ElementId::from(SharedString::from(format!("c-ai-{ri}-{mi}-{id}"))),
                             m.label,
@@ -588,7 +628,6 @@ pub fn compact_with(
     window: &mut Window,
     app: &mut App,
 ) -> AnyElement {
-    let _ = window;
     let t = Theme::of(app);
     let (net, hw) = (&s.sc.net, &s.sc.hw);
     let now = cx.now_ms;
@@ -735,7 +774,11 @@ pub fn compact_with(
 
     // 4. AI meters (App.jsx:2081-2083).
     let (ai_cell, ai_card) = card(s, now, "c-ai", rise_ms::AI, (false, None), 0);
-    let aic = ai_cell.child(ai_card.py(sx(8.)).child(compact_ai(s, now, picker, cx, &t)));
+    let aic = ai_cell.child(
+        ai_card
+            .py(sx(8.))
+            .child(compact_ai(s, now, picker, cx, window, app, &t)),
+    );
 
     div()
         .flex()

@@ -1,7 +1,7 @@
 # Security CI.
 #
-# The widget is Windows-only, but every check here is static analysis or
-# history scanning, so it runs on Linux and never needs a desktop session.
+# Rust-only: gitleaks (full history), cargo-audit, cargo-deny.
+# Static analysis only; runs on Linux, no desktop session needed.
 
 name: security
 
@@ -17,41 +17,6 @@ permissions:
   contents: read
 
 jobs:
-  scan:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-
-      - name: Install scanners
-        run: pip install --quiet semgrep bandit pip-audit ruff
-
-      - name: Install project dependencies
-        run: pip install --quiet -r requirements.txt
-
-      # One ruleset per run: a registry failure on one must not silently
-      # take the others down with it. --metrics=off disables telemetry.
-      - name: semgrep
-        run: |
-          for cfg in p/python p/security-audit p/secrets p/command-injection; do
-            echo "=== $cfg ==="
-            semgrep --config "$cfg" --metrics=off --error --quiet .
-          done
-
-      - name: bandit
-        run: bandit -r . -ll
-
-      - name: pip-audit
-        run: pip-audit --strict -r requirements.txt
-
-      # Config lives in pyproject.toml, not in flags here, so a contributor
-      # running `ruff check` locally gets exactly CI's verdict.
-      - name: ruff
-        run: ruff check .
-
   secrets:
     runs-on: ubuntu-latest
     steps:

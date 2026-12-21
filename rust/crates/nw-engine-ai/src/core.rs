@@ -1141,10 +1141,11 @@ impl Core {
                 rows.push(self.account_poll(&a, lead));
                 continue;
             }
-            if self.egress_closed() {
-                break;
-            }
             let key = nw_policy::key(&pid, a.get("id").and_then(Value::as_str));
+            if self.egress_closed() {
+                rows.push(self.closed_row(&a, &key));
+                continue;
+            }
             let a = self.adopt_cli_cred(a);
             self.note_dead(&key, a.get("cred"));
             let (claimed, left) = self.policy.claim(&key, &pid, Some(self.now()), manual);
@@ -1177,7 +1178,8 @@ impl Core {
                 self.fx.sleep(self.spacing);
             }
             if self.egress_closed() {
-                break;
+                rows.push(self.closed_row(&a, &key));
+                continue;
             }
             requested += 1;
             let row = self.account_poll(&a, lead);
@@ -1187,6 +1189,20 @@ impl Core {
             rows.push(row);
         }
         (rows, requested > 0)
+    }
+
+    /// Row for an account whose request the closed egress forbids: no
+    /// network, but the last good usage stays on screen, flagged stale, so
+    /// one blocked tick never drops accounts from the roster.
+    fn closed_row(&self, a: &Value, key: &str) -> Value {
+        let null = Value::Null;
+        let cred = a.get("cred").unwrap_or(&null);
+        let ph = self.acct_row(a, cred, "error", None, Some("VPN required"), false);
+        let mut row = self.shown(key, &ph, 0.0);
+        if let Some(m) = row.as_object_mut() {
+            m.insert("stale".into(), Value::Bool(true));
+        }
+        row
     }
 
     /// core.py:4714-4750 `ai_poll_legacy` -> (claude, codex, requested).

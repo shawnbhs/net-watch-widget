@@ -303,7 +303,7 @@ fn worker_checks_on_start_and_waits_for_accept() {
         check: Ok(Some(offer())),
     };
     let log2 = log.clone();
-    let h = spawn(fake, move || log2.lock().unwrap().flushed += 1).unwrap();
+    let h = spawn(fake, || true, move || log2.lock().unwrap().flushed += 1).unwrap();
     wait_for(&h, |v| matches!(v.state, UpdaterState::Available { .. }));
     thread::sleep(Duration::from_millis(50));
     {
@@ -332,7 +332,7 @@ fn worker_offline_is_quiet_and_check_now_retries() {
         log: log.clone(),
         check: Err(Failure::Transient("dns".into())),
     };
-    let h = spawn(fake, || {}).unwrap();
+    let h = spawn(fake, || true, || {}).unwrap();
     let seen = wait_for(&h, |v| v.state == UpdaterState::Idle);
     assert!(
         seen.iter()
@@ -351,7 +351,7 @@ fn real_velopack_dev_run_reports_not_installed_offline() {
     let mut b = VelopackBackend::with_feed("http://127.0.0.1:9/");
     let r = b.check();
     assert!(matches!(r, Err(Failure::NotInstalled(_))), "{r:?}");
-    let h = spawn(b, || {}).unwrap();
+    let h = spawn(b, || true, || {}).unwrap();
     let seen = wait_for(&h, |v| v.note.is_some());
     let last = seen.last().unwrap();
     assert_eq!(last.state, UpdaterState::Idle);
@@ -417,4 +417,20 @@ fn feed_file_name_must_be_plain() {
     ] {
         assert!(!is_plain_file_name(bad), "{bad:?}");
     }
+}
+
+#[test]
+fn closed_egress_sends_no_request() {
+    let log = Arc::new(Mutex::new(Log::default()));
+    let fake = Fake {
+        log: log.clone(),
+        check: Ok(Some(offer())),
+    };
+    let h = spawn(fake, || false, || {}).unwrap();
+    h.check_now();
+    thread::sleep(Duration::from_millis(200));
+    let l = log.lock().unwrap();
+    assert_eq!((l.checks, l.downloads, l.applies), (0, 0, 0));
+    drop(l);
+    drop(h);
 }

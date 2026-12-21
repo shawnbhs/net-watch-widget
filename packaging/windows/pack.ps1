@@ -29,7 +29,7 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item $ExePath (Join-Path $stage 'net-watch.exe')
 New-Item -ItemType Directory -Path (Join-Path $stage 'assets') | Out-Null
-Copy-Item (Join-Path $root 'app\assets\pets') (Join-Path $stage 'assets\pets') -Recurse
+Copy-Item (Join-Path $root 'assets\pets') (Join-Path $stage 'assets\pets') -Recurse
 vpk pack --packId NetWatch --packVersion $Version --packDir $stage --mainExe net-watch.exe `
   --icon $ico --channel win --outputDir $OutDir
 if ($LASTEXITCODE) { throw "vpk pack failed ($LASTEXITCODE)" }

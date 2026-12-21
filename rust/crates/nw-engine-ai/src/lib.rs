@@ -26,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
 use nw_bus::{EngineSide, Shared};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
 
 use crate::core::{Core, CoreDeps};
@@ -40,6 +40,8 @@ use crate::side::{Ai, LoginBridge, field_str};
 pub struct AiEngine {
     ai: Arc<Ai>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// Count of running verb threads; `settle`/`join` wait on the condvar.
+    running: Arc<(Mutex<usize>, Condvar)>,
 }
 
 impl AiEngine {
@@ -49,6 +51,7 @@ impl AiEngine {
         Self {
             ai,
             threads: Mutex::new(Vec::new()),
+            running: Arc::new((Mutex::new(0), Condvar::new())),
         }
     }
 
@@ -59,39 +62,55 @@ impl AiEngine {
 
     fn spawn(&self, name: &str, f: impl FnOnce(Arc<Ai>) + Send + 'static) {
         let ai = self.ai.clone();
-        if let Ok(h) = std::thread::Builder::new()
+        let running = self.running.clone();
+        *running.0.lock() += 1;
+        let guard = running.clone();
+        match std::thread::Builder::new()
             .name(name.into())
-            .spawn(move || f(ai))
-        {
-            let mut t = self.threads.lock();
-            t.retain(|h| !h.is_finished());
-            t.push(h);
+            .spawn(move || {
+                f(ai);
+                *guard.0.lock() -= 1;
+                guard.1.notify_all();
+            }) {
+            Ok(h) => {
+                let mut t = self.threads.lock();
+                t.retain(|h| !h.is_finished());
+                t.push(h);
+            }
+            Err(_) => *running.0.lock() -= 1,
         }
     }
 
     /// Wait until every spawned verb thread finished (tests), bounded.
     pub fn settle(&self, secs: f64) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs);
-        while std::time::Instant::now() < deadline
-            && self.threads.lock().iter().any(|h| !h.is_finished())
-        {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        self.wait_idle(deadline);
     }
 
     /// Join threads (call after `shared.stop.set()`), bounded: the loops
     /// exit on `stop`; a sign-in still waiting on a human is detached.
     pub fn join(self) {
-        let hs: Vec<_> = self.threads.lock().drain(..).collect();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let idle = self.wait_idle(deadline);
+        let hs: Vec<_> = self.threads.lock().drain(..).collect();
         for h in hs {
-            while !h.is_finished() && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            if h.is_finished() {
+            // A thread past the deadline (sign-in waiting on a human) is detached.
+            if idle || h.is_finished() {
                 let _ = h.join();
             }
         }
+    }
+
+    /// Block until no verb thread runs or `deadline` passes (no polling).
+    fn wait_idle(&self, deadline: std::time::Instant) -> bool {
+        let (n, cv) = &*self.running;
+        let mut n = n.lock();
+        while *n > 0 {
+            if cv.wait_until(&mut n, deadline).timed_out() {
+                return false;
+            }
+        }
+        true
     }
 }
 

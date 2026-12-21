@@ -1,7 +1,7 @@
 # macOS packaging (CI only)
 
 `pack.sh VERSION OUTDIR` runs on `macos-latest` (needs Xcode CLT, rustup, `vpk`: `dotnet tool install -g vpk`).
-Steps: build aarch64 + x86_64, `lipo` universal, icns via `sips`+`iconutil` (source `app/assets/app-icon.png`, falls back to a pet icon),
+Steps: build aarch64 + x86_64, `lipo` universal, icns via `sips`+`iconutil` (source `assets/app-icon.png`, falls back to a pet icon),
 assemble `NetWatch.app` from `Info.plist` (`@VERSION@`/`@BUILD@` filled), ad-hoc `codesign -s - --deep --force`,
 `vpk pack --packId NetWatch --channel osx` -> `NetWatch-osx-Setup.pkg` + update feed (`releases.osx.json`, nupkg),
 then `NetWatch-macos.zip` via `ditto -c -k --keepParent`.

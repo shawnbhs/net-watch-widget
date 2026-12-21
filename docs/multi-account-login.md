@@ -383,27 +383,13 @@ the belief that delete means delete.
 
 ### Undoing a removal
 
-The undo exists in the vault module as `allow_reimport()`. **It is not yet
-wired to a button or to an `aiacct` subcommand** - nothing outside
-`aiaccounts.py` calls it today. To lift a block, run it directly:
-
-```
-python3 -c "import aiaccounts; print(aiaccounts.allow_reimport('claude'))"
-```
-
-Run that from the widget's directory. It prints how many tombstones it
-cleared; `0` means nothing matched. With only the provider name it clears
-**every** removal record for that provider - the blunt "let me start over"
-option. To lift exactly one, pass the credential file path it was removed
-with:
-
-```
-python3 -c "import aiaccounts; print(aiaccounts.allow_reimport('claude', cred_path='/home/you/.claude/.credentials.json'))"
-```
-
-`aiaccounts.list_forgotten()` prints the records currently on file, so you can
-see what there is to lift. After clearing, run `aiacct import` to let the
-account back in.
+The undo exists in the vault crate as `Vault::allow_reimport()`
+(`rust/crates/nw-vault/src/lib.rs`). **It is not wired to a button or to a
+`net-watch acct` verb**, so there is no way to lift a block from the
+interface today. `Vault::list_forgotten()` lists the records on file. Until an
+`acct` verb exists, the only way to lift a block is to remove the matching
+entries from the `.forgotten` file beside the vault (it holds no secrets), then
+run `net-watch acct import`.
 
 ---
 
@@ -449,12 +435,11 @@ undetermined, not wrong.
 
 ## 7. Checking the state of things from the command line
 
-The management tool is `tools/aiacct.py`. It uses only the Python standard
-library, on purpose: a recovery tool must not be able to fail because a
-dependency is missing, and it still runs when the widget itself will not.
+The management tool is `net-watch acct` (crate `nw-acct`), built into the
+same binary as the widget, so it works without the widget running.
 
 ```
-python3 tools/aiacct.py <command>
+net-watch acct <command>
 ```
 
 Commands: `list`, `show`, `add`, `remove`, `rename`, `import`, `usage`,
@@ -590,7 +575,7 @@ The widget also drops credential copies older than the refresh-token lifetime
 outright, rather than letting a long-dead copy win over a working one.
 
 If you deliberately keep credentials outside the default locations, extra
-paths can be supplied in `.env`; see `.env.example` for the exact variable
+paths can be supplied in `.env`; see the README "Configuration" table for the exact variable
 names and their separator.
 
 ---
@@ -722,7 +707,7 @@ one is printed in any mode or in any error message.
   the reason directly above.
 - It does not claim any provider beyond Claude Code and OpenAI Codex reports
   usage. None do.
-- It does not claim the undo for a removal is reachable from the interface. It
-  is a function call today, documented in section 5.
+- It does not claim the undo for a removal is reachable from the interface.
+  It is a library function only today, see section 5.
 - It does not claim the Codex variable-scrubbing list has been confirmed
   against a live Codex CLI. It has not; it is an analogy to Claude's.

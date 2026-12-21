@@ -202,7 +202,27 @@ pub fn local_ip() -> String {
 
 /// core.py:2339 `gateway()`: `link_state().gateway` or "?".
 pub fn gateway() -> String {
-    link_state().gateway.unwrap_or_else(|| "?".into())
+    // Hot path (500 ms fast loop): routing-table lookup only. `link_state()`
+    // also resolves the adapter alias, which nothing here reads.
+    if udp_source_ip(PROBE_DEST, PROBE_PORT).is_ok_and(|ip| !ip.is_unspecified()) {
+        pick_gateway(best_route(PROBE_DEST), gateway_from_route_print)
+    } else {
+        "?".into()
+    }
+}
+
+/// Route-table answer, else (only when the table gave neither gateway nor
+/// interface) the `route print` spawn. A route with an interface but no
+/// next hop (on-link) is a real answer: no spawn, "?".
+pub fn pick_gateway(
+    route: (Option<String>, Option<u32>),
+    fallback: impl FnOnce() -> Option<String>,
+) -> String {
+    match route {
+        (Some(gw), _) => gw,
+        (None, Some(_)) => "?".into(),
+        (None, None) => fallback().unwrap_or_else(|| "?".into()),
+    }
 }
 
 /// Summarise per-echo results (None = lost) like core.py:2356 parsed ping.exe:

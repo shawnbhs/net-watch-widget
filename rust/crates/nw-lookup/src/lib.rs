@@ -55,6 +55,11 @@ pub const JGET_TIMEOUT_S: u64 = 6;
 /// core.py:2305 — public IP sources, in fallback order.
 pub const IP_URLS: [&str; 2] = ["https://myip.wtf/json", "https://ipwho.is/"];
 /// core.py:2318 — plain http: the free tier has no https (core.py:2267-2270).
+/// DISPLAY-ONLY: unauthenticated and spoofable, so its answer (`ip2`) may only
+/// feed the shown address and the VPN hint, never `Cycle::egress` (the geo gate).
+/// Hard cap on any probe response body.
+pub const MAX_BODY: u64 = 64 * 1024;
+
 pub const RF_URL: &str = "http://api.runflare.com/ip";
 
 /// core.py:2271-2280 `_urlopen` scheme guard: only http(s) is ever opened.
@@ -108,7 +113,11 @@ impl HttpJson for UreqHttp {
             .build()
             .call()
             .ok()?;
-        resp.into_body().read_to_string().ok()
+        resp.into_body()
+            .with_config()
+            .limit(MAX_BODY)
+            .read_to_string()
+            .ok()
     }
 }
 

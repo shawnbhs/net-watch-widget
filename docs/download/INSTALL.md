@@ -50,6 +50,8 @@ Optional `.env` (`KEY=VALUE`) goes in the same folder as the executable. See the
 
 ## Updating
 
+Channels: `win`, `linux`, `osx` (one feed per OS, read from the GitHub Releases `releases.<channel>.json`).
+
 - In app: **Update available - Accept** downloads from GitHub and restarts. Only stable releases are offered.
 - Manual: download the new file for your OS and install over the old one. Settings are kept.
 
@@ -61,6 +63,8 @@ Optional `.env` (`KEY=VALUE`) goes in the same folder as the executable. See the
 - Optional: delete the data folder listed above. It holds your settings and `accounts.json` (live credentials), so delete it only if you want them gone.
 
 ## Moving from the Electron version
+
+Since 0.2.0 the repo is Rust-only; the Electron + Python app lives under the git tag `legacy-electron-python`.
 
 The new app runs side by side with the old one, in its own data folder (`net-watch-rs`; the old one is `net-watch-ui`). The old widget writes `export-for-rust.json` (pets, mini-bar AI choice) for import.
 

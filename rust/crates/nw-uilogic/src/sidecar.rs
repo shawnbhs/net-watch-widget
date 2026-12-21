@@ -66,123 +66,133 @@ fn keep(prev: Option<&Value>, next: Option<&Value>) -> Option<Value> {
 }
 
 /// `reduce(s, msg)` (useSidecar.js:55-110). Unknown `t` returns the state unchanged.
+/// Clones the whole state; hot paths should call [`reduce_in_place`].
 pub fn reduce(s: &SidecarState, msg: &Value) -> SidecarState {
+    let mut n = s.clone();
+    reduce_in_place(&mut n, msg);
+    n
+}
+
+/// Same as [`reduce`] but mutates `s`, so a message costs only its own slice
+/// (no copy of `hist`, `ai` rows or the error list).
+pub fn reduce_in_place(s: &mut SidecarState, msg: &Value) {
     let mut rest = obj(msg);
     let t = rest.remove("t");
-    let rest_v = || Value::Object(rest.clone());
-    let mut n = s.clone();
     match t.as_ref().and_then(Value::as_str).unwrap_or_default() {
-        "hello" => n.hello = rest_v(),
-        "ready" => n.ready = true,
-        "net" => n.net = rest_v(),
-        "hw" => n.hw = rest_v(),
-        "tz" => n.tz = rest_v(),
-        "tehran" => n.tehran = rest.get("time").cloned().unwrap_or(Value::Null),
-        "netstate" => n.netstate = rest_v(),
-        "hist" => n.hist = nn(rest.get("items")).cloned().unwrap_or_else(|| json!([])),
+        "hello" => s.hello = Value::Object(rest),
+        "ready" => s.ready = true,
+        "net" => s.net = Value::Object(rest),
+        "hw" => s.hw = Value::Object(rest),
+        "tz" => s.tz = Value::Object(rest),
+        "tehran" => s.tehran = rest.remove("time").unwrap_or(Value::Null),
+        "netstate" => s.netstate = Value::Object(rest),
+        "hist" => s.hist = nn(rest.get("items")).cloned().unwrap_or_else(|| json!([])),
         "ai" => {
             let fresh = rest.get("stale") == Some(&Value::Bool(false))
                 || rest.get("accounts").is_some_and(Value::is_array);
-            let mut ai = obj(&s.ai);
-            ai.extend(rest.clone());
-            if fresh {
-                ai.insert("fault".into(), Value::Null);
-            }
-            ai.insert(
-                "status".into(),
-                nn(rest.get("status")).cloned().unwrap_or(Value::Null),
-            );
-            for k in ["claude", "codex"] {
-                match keep(s.ai.get(k), rest.get(k)) {
+            let mut ai = match std::mem::take(&mut s.ai) {
+                Value::Object(m) => m,
+                _ => Map::new(),
+            };
+            let status = nn(rest.get("status")).cloned().unwrap_or(Value::Null);
+            let new_claude = rest.remove("claude");
+            let new_codex = rest.remove("codex");
+            for (k, next) in [("claude", new_claude), ("codex", new_codex)] {
+                match keep(ai.get(k), next.as_ref()) {
                     Some(v) => ai.insert(k.into(), v),
                     None => ai.remove(k),
                 };
             }
-            n.ai = Value::Object(ai);
+            ai.extend(
+                rest.into_iter()
+                    .filter(|(k, _)| k != "claude" && k != "codex"),
+            );
+            if fresh {
+                ai.insert("fault".into(), Value::Null);
+            }
+            ai.insert("status".into(), status);
+            s.ai = Value::Object(ai);
         }
-        "ai_accounts" => return relabel(s, rest.get("accounts")),
+        "ai_accounts" => relabel_in_place(s, rest.get("accounts")),
         "checks" => {
-            n.checks = if truthy(rest.get("loading")) {
-                let mut c = obj(&s.checks);
+            if truthy(rest.get("loading")) {
+                let mut c = match std::mem::take(&mut s.checks) {
+                    Value::Object(m) => m,
+                    _ => Map::new(),
+                };
                 c.insert("loading".into(), Value::Bool(true));
-                Value::Object(c)
+                s.checks = Value::Object(c);
             } else {
-                let mut c = rest.clone();
-                c.insert("loading".into(), Value::Bool(false));
-                Value::Object(c)
+                rest.insert("loading".into(), Value::Bool(false));
+                s.checks = Value::Object(rest);
             }
         }
         "ai_providers" => {
-            n.ai_providers = nn(rest.get("providers"))
+            s.ai_providers = nn(rest.get("providers"))
                 .cloned()
                 .unwrap_or_else(|| json!([]))
         }
         "error" => {
-            let skip = s.errors.len().saturating_sub(9);
-            n.errors = s.errors[skip..].to_vec();
-            n.errors.push(rest_v());
-            if rest.get("where").and_then(Value::as_str) == Some("ai") {
-                let mut ai = obj(&s.ai);
-                if let Some(Value::Array(rows)) = ai.get("accounts") {
-                    let rows = rows
-                        .iter()
-                        .map(|r| match r.as_object() {
-                            Some(o) if truthy(Some(r)) => {
-                                let mut o = o.clone();
-                                o.insert("stale".into(), Value::Bool(true));
-                                Value::Object(o)
-                            }
-                            _ => r.clone(),
-                        })
-                        .collect();
-                    ai.insert("accounts".into(), Value::Array(rows));
+            if s.errors.len() >= 10 {
+                s.errors.drain(..s.errors.len() - 9);
+            }
+            let is_ai = rest.get("where").and_then(Value::as_str) == Some("ai");
+            let fault = nn(rest.get("err"))
+                .map(js_string)
+                .unwrap_or_else(|| "unknown error".into());
+            s.errors.push(Value::Object(rest));
+            if is_ai {
+                let mut ai = match std::mem::take(&mut s.ai) {
+                    Value::Object(m) => m,
+                    _ => Map::new(),
+                };
+                if let Some(Value::Array(rows)) = ai.get_mut("accounts") {
+                    for r in rows.iter_mut() {
+                        if let Some(o) = r.as_object_mut() {
+                            o.insert("stale".into(), Value::Bool(true));
+                        }
+                    }
                 }
                 ai.insert("stale".into(), Value::Bool(true));
-                let fault = nn(rest.get("err"))
-                    .map(js_string)
-                    .unwrap_or_else(|| "unknown error".into());
                 ai.insert("fault".into(), Value::String(fault));
-                n.ai = Value::Object(ai);
+                s.ai = Value::Object(ai);
             }
         }
-        _ => return s.clone(),
+        _ => {}
     }
-    n
 }
 
 /// `relabel(s, snapshot)` (useSidecar.js:118-131): renames rows from an
 /// `ai_accounts` snapshot without waiting for the next poll.
 pub fn relabel(s: &SidecarState, snapshot: Option<&Value>) -> SidecarState {
-    let (Some(Value::Array(rows)), Some(Value::Array(snap))) = (s.ai.get("accounts"), snapshot)
+    let mut n = s.clone();
+    relabel_in_place(&mut n, snapshot);
+    n
+}
+
+fn relabel_in_place(s: &mut SidecarState, snapshot: Option<&Value>) {
+    let (Some(Value::Array(rows)), Some(Value::Array(snap))) = (s.ai.get_mut("accounts"), snapshot)
     else {
-        return s.clone();
+        return;
     };
     let names: std::collections::HashMap<&str, &str> = snap
         .iter()
         .filter_map(|r| Some((r.get("id")?.as_str()?, r.get("label")?.as_str()?)))
         .collect();
-    let mut changed = false;
-    let next: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let id = r.get("id").and_then(Value::as_str);
-            match id.and_then(|i| names.get(i)) {
-                Some(label) if r.get("label").and_then(Value::as_str) != Some(label) => {
-                    changed = true;
-                    let mut o = obj(r);
-                    o.insert("label".into(), Value::String((*label).into()));
-                    Value::Object(o)
-                }
-                _ => r.clone(),
-            }
-        })
-        .collect();
-    if !changed {
-        return s.clone();
+    for r in rows.iter_mut() {
+        let Some(label) = r
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|i| names.get(i))
+        else {
+            continue;
+        };
+        if r.get("label").and_then(Value::as_str) != Some(label)
+            && let Some(o) = r.as_object_mut()
+        {
+            o.insert("label".into(), Value::String((*label).into()));
+        }
     }
-    let mut n = s.clone();
-    n.ai["accounts"] = Value::Array(next);
-    n
 }
 
 #[cfg(test)]

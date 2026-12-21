@@ -1,12 +1,14 @@
-# Releasing Net Watch (GitHub Release, Windows + Linux)
+# Releasing Net Watch (GitHub Release, Windows + Linux + macOS)
 
 ## Steps
 
-1. Bump `version` under `[workspace.package]` in `rust/Cargo.toml` (e.g. `0.1.1`). Commit and push to the release branch.
+Also add the new version to `CHANGELOG.md` before tagging. Release notes start from `docs/download/RELEASE-NOTES-TEMPLATE.md`.
+
+1. Bump `version` under `[workspace.package]` in `rust/Cargo.toml` (e.g. `0.2.1`). Commit and push to the release branch.
 2. Tag the same version with a leading `v` and push the tag:
    ```
-   git tag v0.1.1
-   git push origin v0.1.1
+   git tag v0.2.1
+   git push origin v0.2.1
    ```
 3. `.github/workflows/release.yml` runs on the tag:
    - `version-check`: fails with a clear error unless tag (minus `v`) == `rust/Cargo.toml` version. Fix: bump/re-tag.
@@ -35,7 +37,7 @@ A release must be **published** (not draft/pre-release) to count as "latest".
 ```
 cd rust; cargo build --release -p nw-app
 dotnet tool install vpk --version 1.3.39-g8d2844f --tool-path <dir>   # NOT global; put <dir> on PATH
-pwsh packaging/windows/pack.ps1 -Version 0.1.0 -OutDir <out> -ExePath <target>/release/net-watch.exe
+pwsh packaging/windows/pack.ps1 -Version 0.2.0 -OutDir <out> -ExePath <target>/release/net-watch.exe
 ```
 The vpk version must equal the `velopack` crate in `rust/Cargo.lock` (pinned as `VPK_VERSION` in release.yml).
 Linux: `packaging/linux/pack.sh VERSION OUTDIR` (needs vpk on PATH for the AppImage).

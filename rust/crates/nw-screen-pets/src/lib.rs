@@ -140,7 +140,7 @@ pub fn step_value(v: f64, step: f64, min: f64, max: f64, dir: f64) -> f64 {
 
 impl PetsRuntime {
     /// Load roster from `<data_dir>/pets.json` and species from `assets_dir`
-    /// (`app/assets/pets` layout). Missing/corrupt files = empty roster.
+    /// (`assets/pets` layout). Missing/corrupt files = empty roster.
     pub fn load(data_dir: &Path, assets_dir: &Path) -> Self {
         let raw = std::fs::read_to_string(data_dir.join(STORE_FILE)).ok();
         let mut rt = Self {

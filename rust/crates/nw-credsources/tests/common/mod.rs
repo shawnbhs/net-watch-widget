@@ -251,7 +251,7 @@ impl GhCli for SpyGh {
         self.calls.borrow_mut().push("auth_token");
         Ok(GhOutput {
             code: 0,
-            stdout: format!("{FAKE_COPILOT}-GH\n"),
+            stdout: format!("{FAKE_COPILOT}-GH\n").into(),
         })
     }
 }

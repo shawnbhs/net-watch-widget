@@ -684,4 +684,80 @@ mod tests {
         assert_eq!(drain(&ui)[0]["reason"], DIRECT_UNAVAILABLE);
         assert!(b.windows.lock().is_empty());
     }
+
+    /// Gate that can be closed mid-test (billing_regression.mjs:104-110).
+    struct Switch(Arc<AtomicBool>);
+    impl Containment for Switch {
+        fn verify(&self, n: Option<&Value>) -> Value {
+            if self.0.load(Ordering::SeqCst) {
+                Permit.verify(n)
+            } else {
+                BlockedContainment.verify(n)
+            }
+        }
+    }
+
+    #[test]
+    fn closing_gate_destroys_window_and_blocks_collect() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = Arc::new(AtomicBool::new(true));
+        let spy = Arc::new(Spy {
+            page: Mutex::new(START.into()),
+            result: Mutex::new(Some(json!({"identity":"","rows":[]}))),
+            ..Spy::default()
+        });
+        let (b, ui) = build(dir.path(), Box::new(Switch(open.clone())), Box::new(spy));
+        b.handle(&json!({"cmd":"billing_open","id":"a1"}));
+        let w = b.windows.lock().values().next().unwrap().clone();
+        open.store(false, Ordering::SeqCst);
+        b.handle(&json!({"cmd":"billing_collect","id":"a1"}));
+        let last = drain(&ui).pop().unwrap();
+        assert_eq!(last["status"], "blocked");
+        assert!(w.is_destroyed() && b.windows.lock().is_empty());
+    }
+
+    /// billing_regression.mjs:101-102: the page moved while collecting.
+    #[test]
+    fn page_change_during_collection_is_unknown() {
+        struct Mover(FakeView);
+        impl WebView for Mover {
+            fn url(&self) -> String {
+                self.0.url()
+            }
+            fn is_destroyed(&self) -> bool {
+                self.0.is_destroyed()
+            }
+            fn destroy(&self) {
+                self.0.destroy()
+            }
+            fn load(&self, u: &str) -> bool {
+                self.0.load(u)
+            }
+            fn collect(&self, _: Kind) -> Option<Value> {
+                self.0.load("https://claude.ai/other");
+                Some(json!({"identity":"person@example.test","rows":[]}))
+            }
+        }
+        struct L;
+        impl Launcher for L {
+            fn prepare(&self, _: &LaunchSpec) -> bool {
+                true
+            }
+            fn create(&self, _: &LaunchSpec) -> Option<Arc<dyn WebView>> {
+                Some(Arc::new(Mover(FakeView {
+                    url: Mutex::new(START.into()),
+                    dead: AtomicBool::new(false),
+                    result: None,
+                })))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (b, ui) = build(dir.path(), Box::new(Permit), Box::new(L));
+        b.handle(&json!({"cmd":"billing_open","id":"a1"}));
+        b.handle(&json!({"cmd":"billing_collect","id":"a1"}));
+        assert_eq!(
+            drain(&ui).pop().unwrap()["reason"],
+            "page changed during collection"
+        );
+    }
 }

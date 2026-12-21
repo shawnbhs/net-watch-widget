@@ -159,6 +159,10 @@ fn proc_matches(p: &Proc) -> bool {
     let c = p.cmdline.to_ascii_lowercase();
     (n == "electron.exe" && c.contains("net-watch"))
         || (n == "pythonw.exe" && c.contains("sidecar.py") && c.contains("net-watch"))
+        // The watchdog relaunches Electron, so it must die too.
+        || (n == "pythonw.exe"
+            && c.contains("watchdog.py")
+            && (c.contains("net-watch") || c.contains("ip_bar")))
 }
 
 /// First `<tag>..</tag>` text in a Task Scheduler XML.
@@ -210,7 +214,7 @@ pub fn detect(sys: &dyn System, dirs: Option<&Dirs>) -> Detection {
         if dr.mirror().is_dir() {
             d.evidence
                 .push(ev("node_modules_mirror", dr.mirror().display().to_string()));
-            d.cleanup_candidates.push(dr.local.join("net-watch"));
+            d.cleanup_candidates.push(dr.mirror());
         }
         if dr.watchdog().is_file() {
             d.evidence
@@ -229,6 +233,11 @@ pub fn plan(d: &Detection) -> Vec<String> {
     }
     for (n, _) in &d.run_values {
         s.push(format!("remove HKCU Run value '{n}'"));
+    }
+    if has_legacy_autostart(d) {
+        s.push(format!(
+            "point autostart '{RUN_VALUE_LEGACY}' at the installed Rust exe (Velopack `current` dir, or --exe PATH)"
+        ));
     }
     if d.task_xml.is_some() {
         s.push(format!(
@@ -251,7 +260,7 @@ pub fn plan(d: &Detection) -> Vec<String> {
     }
     for c in &d.cleanup_candidates {
         s.push(format!(
-            "OPTIONAL, not done by apply: delete {}",
+            "OPTIONAL, only with `apply --yes --cleanup` (listing + backup first): delete {}",
             c.display()
         ));
     }
@@ -269,6 +278,9 @@ pub struct Rollback {
     /// watchdog.py path recorded from the task command; rollback requires it in the XML.
     #[serde(default)]
     pub watchdog_path: Option<String>,
+    /// Run value this migration created (it did not exist before); rollback removes it.
+    #[serde(default)]
+    pub autostart_added: Option<String>,
     /// Imported files: path -> previous content (None = did not exist).
     pub imported: BTreeMap<String, Option<String>>,
 }
@@ -329,6 +341,89 @@ pub fn read_export(f: &Path) -> Result<Vec<(&'static str, serde_json::Value)>, S
 
 /// Applies the migration. The rollback file is written BEFORE any change.
 pub fn apply(sys: &dyn System, dirs: &Dirs, d: &Detection) -> Result<ApplyReport, String> {
+    apply_with(sys, dirs, d, &Options::default())
+}
+
+/// Knobs for [`apply_with`].
+#[derive(Debug, Default, Clone)]
+pub struct Options {
+    /// Installed Rust exe; legacy autostart is pointed at it. `None` = leave autostart off.
+    pub exe: Option<PathBuf>,
+    /// Delete the node_modules mirror and old watchdog folder (after listing + backup).
+    pub cleanup: bool,
+}
+
+/// Quoted exe path, same form `nw-winshell` autostart writes on Windows.
+fn run_command(exe: &Path) -> String {
+    format!("\"{}\"", exe.display())
+}
+
+fn has_legacy_autostart(d: &Detection) -> bool {
+    !d.run_values.is_empty() || d.task_xml.is_some()
+}
+
+/// Recursively lists files as (relative path, size).
+fn list_files(root: &Path) -> Result<Vec<(String, u64)>, String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let m = e.metadata()?;
+            if m.is_dir() {
+                walk(base, &e.path(), out)?;
+            } else {
+                let p = e.path();
+                let rel = p.strip_prefix(base).unwrap_or(&p).display().to_string();
+                out.push((rel, m.len()));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out).map_err(|e| format!("list {}: {e}", root.display()))?;
+    out.sort();
+    Ok(out)
+}
+
+/// Optional cleanup. Writes the file listing to `migration/` and copies the small watchdog
+/// folder BEFORE deleting. Only the two known old folders; never the old user-data dir.
+fn cleanup(dirs: &Dirs, d: &Detection, ts: &str, note: &mut dyn FnMut(String, Result<(), String>)) {
+    let mig = dirs.rust.join("migration");
+    let watchdog_dir = dirs.local.join("ip_bar");
+    for c in d
+        .cleanup_candidates
+        .iter()
+        .filter(|c| **c == dirs.mirror() || **c == watchdog_dir)
+    {
+        let r = (|| -> Result<(), String> {
+            let files = list_files(c)?;
+            let tag = c
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let listing = mig.join(format!("{ts}-cleanup-{tag}.json"));
+            nw_core::atomic_write_json(&listing, &files)
+                .map_err(|e| format!("write listing: {e}"))?;
+            if *c == watchdog_dir {
+                let bak = mig.join(format!("{ts}-backup-ip_bar"));
+                std::fs::create_dir_all(&bak).map_err(|e| e.to_string())?;
+                for e in std::fs::read_dir(c).map_err(|e| e.to_string())?.flatten() {
+                    if e.metadata().map_err(|e| e.to_string())?.is_dir() {
+                        return Err("ip_bar has subfolders; left in place".into());
+                    }
+                    std::fs::copy(e.path(), bak.join(e.file_name())).map_err(|e| e.to_string())?;
+                }
+            }
+            std::fs::remove_dir_all(c).map_err(|e| e.to_string())
+        })();
+        note(format!("cleanup {}", c.display()), r);
+    }
+}
+
+pub fn apply_with(
+    sys: &dyn System,
+    dirs: &Dirs,
+    d: &Detection,
+    opts: &Options,
+) -> Result<ApplyReport, String> {
     let ts = timestamp();
     let mut rb = Rollback {
         version: 1,
@@ -338,8 +433,13 @@ pub fn apply(sys: &dyn System, dirs: &Dirs, d: &Detection) -> Result<ApplyReport
         env_python: d.env_python.clone(),
         killed: d.procs.clone(),
         watchdog_path: d.task_command.as_deref().and_then(watchdog_path),
+        autostart_added: None,
         imported: BTreeMap::new(),
     };
+    let set_autostart = opts.exe.is_some() && has_legacy_autostart(d);
+    if set_autostart && !d.run_values.iter().any(|(n, _)| n == RUN_VALUE_LEGACY) {
+        rb.autostart_added = Some(RUN_VALUE_LEGACY.into());
+    }
     let mut imports: Vec<(PathBuf, String)> = Vec::new();
     if let Some(f) = &d.export_file {
         for (out, x) in read_export(f)? {
@@ -360,17 +460,6 @@ pub fn apply(sys: &dyn System, dirs: &Dirs, d: &Detection) -> Result<ApplyReport
         Ok(()) => steps.push(what),
         Err(e) => errors.push(format!("{what}: {e}")),
     };
-    for p in &d.procs {
-        // Never kill anything but electron.exe / pythonw.exe running net-watch.
-        if !proc_matches(p) {
-            note(
-                format!("skipped pid {} ({})", p.pid, p.name),
-                Err("not a net-watch process".into()),
-            );
-            continue;
-        }
-        note(format!("stopped pid {}", p.pid), sys.kill(p.pid));
-    }
     for (n, _) in &d.run_values {
         note(format!("removed Run value {n}"), sys.remove_run_value(n));
     }
@@ -392,12 +481,33 @@ pub fn apply(sys: &dyn System, dirs: &Dirs, d: &Detection) -> Result<ApplyReport
             sys.delete_task(TASK_NAME),
         );
     }
+    if let (true, Some(exe)) = (set_autostart, &opts.exe) {
+        note(
+            format!("autostart {RUN_VALUE_LEGACY} -> {}", exe.display()),
+            sys.set_run_value(RUN_VALUE_LEGACY, &run_command(exe)),
+        );
+    }
+    // Task and Run value are gone first, so the watchdog cannot relaunch Electron.
+    for p in &d.procs {
+        // Never kill anything but electron.exe / pythonw.exe running net-watch.
+        if !proc_matches(p) {
+            note(
+                format!("skipped pid {} ({})", p.pid, p.name),
+                Err("not a net-watch process".into()),
+            );
+            continue;
+        }
+        note(format!("stopped pid {}", p.pid), sys.kill(p.pid));
+    }
     if d.env_python.is_some() {
         note(format!("removed {ENV_PY}"), sys.set_user_env(ENV_PY, None));
     }
     for (p, body) in &imports {
         let r = nw_core::atomic_write(p, body.as_bytes()).map_err(|e| e.to_string());
         note(format!("imported {}", p.display()), r);
+    }
+    if opts.cleanup {
+        cleanup(dirs, d, &ts, &mut note);
     }
     Ok(ApplyReport {
         rollback_file: rb_path,
@@ -436,6 +546,14 @@ pub fn rollback(sys: &dyn System, file: &Path, dirs: &Dirs) -> Result<Vec<String
     for (n, c) in &rb.run_values {
         sys.set_run_value(n, c)?;
         out.push(format!("restored Run value {n}"));
+    }
+    if let Some(n) = rb
+        .autostart_added
+        .as_deref()
+        .filter(|n| run_name_allowed(n))
+    {
+        sys.remove_run_value(n)?;
+        out.push(format!("removed autostart {n}"));
     }
     if let Some(x) = &rb.task_xml {
         sys.create_task(TASK_NAME, &normalize_task_xml(x))?;
@@ -774,7 +892,11 @@ pub fn run_cli_with(args: &[String], sys: &dyn System, dirs: Option<&Dirs>) -> (
             if d.is_empty() {
                 return (0, j(serde_json::json!({"found": false})));
             }
-            match apply(sys, dirs, &d) {
+            let opts = Options {
+                exe: exe_arg(args),
+                cleanup: args.iter().any(|a| a == "--cleanup"),
+            };
+            match apply_with(sys, dirs, &d, &opts) {
                 Ok(r) => (
                     if r.errors.is_empty() { 0 } else { 1 },
                     j(serde_json::to_value(r).unwrap_or_default()),
@@ -794,9 +916,21 @@ pub fn run_cli_with(args: &[String], sys: &dyn System, dirs: Option<&Dirs>) -> (
         },
         _ => (
             2,
-            j(serde_json::json!({"error": "usage: detect | plan | apply --yes | rollback FILE"})),
+            j(
+                serde_json::json!({"error": "usage: detect | plan | apply --yes [--exe PATH] [--cleanup] | rollback FILE"}),
+            ),
         ),
     }
+}
+
+/// `--exe PATH` if given, else this process's exe when it sits in a Velopack `current` dir.
+fn exe_arg(args: &[String]) -> Option<PathBuf> {
+    if let Some(i) = args.iter().position(|a| a == "--exe") {
+        return args.get(i + 1).map(PathBuf::from);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let installed = exe.parent()?.file_name().is_some_and(|n| n == "current");
+    installed.then_some(exe)
 }
 
 /// CLI entry: prints JSON, returns the process exit code.
@@ -993,6 +1127,105 @@ mod tests {
         assert_eq!(rb.task_xml.as_deref(), Some(XML));
         assert!(sys.state.borrow().task.is_none());
     }
+    #[test]
+    fn apply_points_autostart_at_exe_kills_watchdog_and_rollback_undoes() {
+        let (_t, d) = setup();
+        let mut st = old();
+        st.procs.push(Proc {
+            pid: 9,
+            name: "pythonw.exe".into(),
+            cmdline: "pythonw.exe C:\\x\\ip_bar\\watchdog.py".into(),
+        });
+        let sys = FakeSystem::new(st);
+        let det = detect(&sys, Some(&d));
+        assert_eq!(det.procs.len(), 2);
+        let o = Options {
+            exe: Some(PathBuf::from("C:\\app\\current\\net-watch.exe")),
+            cleanup: false,
+        };
+        let r = apply_with(&sys, &d, &det, &o).unwrap();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        {
+            let s = sys.state.borrow();
+            assert_eq!(
+                s.run.get("IPBar").map(String::as_str),
+                Some("\"C:\\app\\current\\net-watch.exe\"")
+            );
+            assert!(!s.run.contains_key("NetWatch") && s.run.contains_key("Other"));
+            assert!(s.task.is_none());
+            assert_eq!(s.killed, vec![7, 9]);
+        }
+        rollback(&sys, &r.rollback_file, &d).unwrap();
+        assert_eq!(
+            sys.state.borrow().run.get("IPBar").map(String::as_str),
+            Some("pythonw ip_bar.py")
+        );
+    }
+    #[test]
+    fn rollback_removes_autostart_it_created() {
+        let (_t, d) = setup();
+        let st = FakeState {
+            task: Some(XML.into()),
+            ..Default::default()
+        };
+        let sys = FakeSystem::new(st);
+        let o = Options {
+            exe: Some("C:\\a\\current\\n.exe".into()),
+            cleanup: false,
+        };
+        let r = apply_with(&sys, &d, &detect(&sys, Some(&d)), &o).unwrap();
+        assert!(sys.state.borrow().run.contains_key("IPBar"));
+        rollback(&sys, &r.rollback_file, &d).unwrap();
+        assert!(sys.state.borrow().run.is_empty() && sys.state.borrow().task.is_some());
+    }
+    #[test]
+    fn no_exe_means_autostart_left_off() {
+        let (_t, d) = setup();
+        let sys = FakeSystem::new(old());
+        apply(&sys, &d, &detect(&sys, Some(&d))).unwrap();
+        assert!(!sys.state.borrow().run.contains_key("IPBar"));
+    }
+    #[test]
+    fn cleanup_lists_and_backs_up_first_and_spares_user_data() {
+        let (_t, d) = setup();
+        std::fs::write(d.mirror().join("a.js"), "x").unwrap();
+        std::fs::write(d.local.join("net-watch").join("keep.txt"), "k").unwrap();
+        let sys = FakeSystem::new(old());
+        let det = detect(&sys, Some(&d));
+        let o = Options {
+            exe: None,
+            cleanup: true,
+        };
+        let r = apply_with(&sys, &d, &det, &o).unwrap();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert!(!d.mirror().exists());
+        assert!(!d.local.join("ip_bar").exists());
+        assert!(d.local.join("net-watch/keep.txt").is_file());
+        assert!(d.old_data().join(EXPORT_FILE).is_file());
+        let mig = d.rust.join("migration");
+        let names: Vec<String> = std::fs::read_dir(&mig)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names
+                .iter()
+                .any(|n| n.ends_with("cleanup-node_modules.json")),
+            "{names:?}"
+        );
+        assert!(names.iter().any(|n| n.ends_with("cleanup-ip_bar.json")));
+        let bak = names.iter().find(|n| n.ends_with("backup-ip_bar")).unwrap();
+        assert!(mig.join(bak).join("watchdog.py").is_file());
+    }
+    #[test]
+    fn cleanup_not_done_without_flag() {
+        let (_t, d) = setup();
+        let sys = FakeSystem::new(old());
+        apply(&sys, &d, &detect(&sys, Some(&d))).unwrap();
+        assert!(d.mirror().is_dir());
+    }
+
     #[test]
     fn bad_export_aborts_before_any_change() {
         let (_t, d) = setup();

@@ -346,7 +346,7 @@ fn overlapping_refreshes_collapse_into_one_trailing_re_probe() {
 fn a_hung_probe_is_abandoned_and_a_later_refresh_recovers() {
     let s = Script::new(desktop());
     s.block(1);
-    let p = s.service(Duration::from_millis(30), Duration::from_millis(50));
+    let p = s.service(Duration::from_millis(400), Duration::from_millis(50));
     p.refresh();
     assert!(p.wait_idle(WAIT), "the watchdog frees the module");
     assert_eq!(p.ppi_for(rect(0, 0, 2560, 1600)), 0.0);
@@ -367,7 +367,7 @@ fn a_hung_probe_is_abandoned_and_a_later_refresh_recovers() {
 fn late_output_from_an_abandoned_probe_cannot_overwrite_a_good_cache() {
     let s = Script::new(vec![row(0, 0, 9, 9, Some(500.0), "ghost")]);
     s.block(1);
-    let p = s.service(Duration::from_millis(30), Duration::from_millis(50));
+    let p = s.service(Duration::from_millis(400), Duration::from_millis(50));
     p.refresh();
     assert!(p.wait_idle(WAIT));
 

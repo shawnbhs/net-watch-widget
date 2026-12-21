@@ -11,7 +11,6 @@ serde.workspace = true
 serde_json.workspace = true
 parking_lot.workspace = true
 fastrand.workspace = true
-httpdate.workspace = true
 tempfile.workspace = true
 log.workspace = true
 

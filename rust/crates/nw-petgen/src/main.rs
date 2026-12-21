@@ -25,7 +25,7 @@ enum Cmd {
 #[command(about = "Regenerate the pet sprite packs and metrics.json")]
 struct Cli {
     cmd: Cmd,
-    /// Pets root (app/assets/pets). Packs go to <out>/hero|warrior|fairy, metrics to <out>/metrics.json.
+    /// Pets root (assets/pets). Packs go to <out>/hero|warrior|fairy, metrics to <out>/metrics.json.
     #[arg(long)]
     out: PathBuf,
     /// Pets root to measure for `metrics` (defaults to --out).
@@ -129,7 +129,7 @@ mod tests {
     #[test]
     #[ignore]
     fn full_asset_comparison() {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app/assets/pets");
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/pets");
         let t = tempfile::tempdir().unwrap();
         let mut all_ok = true;
         for (cmd, dir) in [

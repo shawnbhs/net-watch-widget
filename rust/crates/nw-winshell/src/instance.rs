@@ -29,6 +29,18 @@ pub enum Instance {
 pub struct InstanceGuard {
     _mutex: Option<sys::Owned>,
     event: Option<sys::Owned>,
+    show: String,
+}
+
+impl Drop for InstanceGuard {
+    /// Remove our show endpoint so a later `signal_show` is refused at once
+    /// (on unix a closed listener alone is not reliable: a forked child can
+    /// briefly inherit it).
+    fn drop(&mut self) {
+        if self.event.is_some() {
+            sys::remove_event(&self.show);
+        }
+    }
 }
 
 impl InstanceGuard {
@@ -70,14 +82,17 @@ pub(crate) enum Lock {
 pub fn acquire(name: &str) -> Instance {
     match sys::create_mutex(name) {
         Lock::Busy => Instance::Second,
-        Lock::Held(m) => Instance::First(InstanceGuard {
-            _mutex: Some(m),
-            event: sys::create_event(&show_event_name(name)),
-        }),
-        Lock::Failed => Instance::First(InstanceGuard {
-            _mutex: None,
-            event: sys::create_event(&show_event_name(name)),
-        }),
+        Lock::Held(m) => Instance::First(guard(Some(m), name)),
+        Lock::Failed => Instance::First(guard(None, name)),
+    }
+}
+
+fn guard(mutex: Option<sys::Owned>, name: &str) -> InstanceGuard {
+    let show = show_event_name(name);
+    InstanceGuard {
+        _mutex: mutex,
+        event: sys::create_event(&show),
+        show,
     }
 }
 
@@ -169,6 +184,8 @@ mod sys {
             .ok()
             .and_then(Owned::new)
     }
+    /// Kernel events vanish with their last handle; nothing to unlink.
+    pub fn remove_event(_: &str) {}
     pub fn signal(name: &str) -> bool {
         let wname = HSTRING::from(name);
         // SAFETY: open → set on a handle we own; closed by `Owned::drop`.
@@ -327,6 +344,13 @@ mod sys {
         }
     }
 
+    /// Unlink our socket file (we own it: we bound it under the lock).
+    pub fn remove_event(name: &str) {
+        if let Some(p) = sock_path(name) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
     pub fn signal(name: &str) -> bool {
         sock_path(name).is_some_and(|p| {
             UnixStream::connect(p)
@@ -359,6 +383,7 @@ mod sys {
     pub fn create_event(_: &str) -> Option<Owned> {
         None
     }
+    pub fn remove_event(_: &str) {}
     pub fn signal(_: &str) -> bool {
         false
     }
@@ -432,6 +457,7 @@ mod tests {
         let g = InstanceGuard {
             _mutex: None,
             event: None,
+            show: String::new(),
         };
         assert!(g.waiter().is_none());
     }

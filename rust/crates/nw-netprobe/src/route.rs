@@ -5,9 +5,11 @@
 //! Other targets: `None`. Bursts collapse into ONE callback (150 ms quiet).
 
 use std::sync::Arc;
+#[cfg(any(windows, target_os = "linux", test))]
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+#[cfg(any(windows, target_os = "linux", test))]
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 /// Quiet period that must pass after the last event before `on_change` fires.
@@ -18,6 +20,7 @@ type Callback = Arc<dyn Fn() + Send + Sync>;
 /// Collapse bursts of `()` on `rx` into one `on_change` call after `window`
 /// of quiet. Ends when every sender is dropped. A panicking callback is
 /// contained.
+#[cfg(any(windows, target_os = "linux", test))]
 fn debounce_loop(rx: Receiver<()>, window: Duration, on_change: Callback) {
     while rx.recv().is_ok() {
         loop {
@@ -32,6 +35,7 @@ fn debounce_loop(rx: Receiver<()>, window: Duration, on_change: Callback) {
     }
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 fn spawn_debouncer(window: Duration, on_change: Callback) -> Option<(Sender<()>, JoinHandle<()>)> {
     let (tx, rx) = crossbeam_channel::unbounded();
     let h = thread::Builder::new()

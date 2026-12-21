@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nw_shelllogic::geometry::{Display, Edge, Point, Pos, Rect};
+use nw_shelllogic::geometry::{Display, Edge, Point, Pos, Rect, Size};
 use nw_shelllogic::position::SavedPosition;
 use nw_shelllogic::shell::{Effect, ShellState};
 use nw_ui_state::{Action, Mode, Sheet, UiState, k};
@@ -125,14 +125,36 @@ pub struct Drag {
     pub moved: bool,
     /// The tab has a 4 px slop before it counts as a drag; the title card none.
     pub slop: bool,
+    /// Grab point as a fraction of the window size at press time. The window
+    /// is placed absolutely under the cursor from it, so deferred moves never
+    /// lose deltas and a DPI resize across monitors keeps the grip in place.
+    pub grip: (f64, f64),
 }
 
 impl Drag {
-    pub fn new(at: Point, mode: Mode) -> Self {
+    pub fn new(at: Point, mode: Mode, window: Rect) -> Self {
+        let frac = |c: f64, o: i32, len: i32| {
+            if len > 0 {
+                ((c - f64::from(o)) / f64::from(len)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
         Self {
             last: at,
             moved: false,
             slop: mode == Mode::Mini,
+            grip: (
+                frac(at.x, window.x, window.width),
+                frac(at.y, window.y, window.height),
+            ),
+        }
+    }
+    /// Window top-left that keeps the grip under `cur` for a window of `size`.
+    pub fn target(&self, cur: Point, size: Size) -> Pos {
+        Pos {
+            x: (cur.x - self.grip.0 * f64::from(size.width)).round() as i32,
+            y: (cur.y - self.grip.1 * f64::from(size.height)).round() as i32,
         }
     }
     /// The `drag {dx,dy,x,y}` message for a pointer at `cur`, or None while
@@ -435,7 +457,7 @@ mod tests {
     #[test]
     fn drag_slop_only_for_the_tab() {
         let p = |x, y| Point { x, y };
-        let mut d = Drag::new(p(100.0, 100.0), Mode::Mini);
+        let mut d = Drag::new(p(100.0, 100.0), Mode::Mini, Rect::default());
         assert_eq!(d.step(p(101.0, 101.0)), None, "2 px < 4 px slop");
         assert_eq!(
             d.step(p(103.0, 101.0)),
@@ -448,7 +470,7 @@ mod tests {
             "no slop once moving"
         );
         assert_eq!(d.step(p(104.0, 101.0)), None);
-        let mut t = Drag::new(p(0.0, 0.0), Mode::Full);
+        let mut t = Drag::new(p(0.0, 0.0), Mode::Full, Rect::default());
         assert!(t.step(p(1.0, 0.0)).is_some(), "title card: no slop");
     }
 
@@ -647,5 +669,28 @@ mod tests {
             smoke_file(Path::new("T")),
             Path::new("T").join("net-watch-smoke-ok.txt")
         );
+    }
+
+    #[test]
+    fn drag_keeps_grip_across_lost_moves_and_dpi_resize() {
+        let p = |x, y| Point { x, y };
+        let r = Rect {
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 100,
+        };
+        let d = Drag::new(p(150.0, 125.0), Mode::Full, r);
+        // Window rect not yet updated (deferred move): target is still absolute.
+        assert_eq!(
+            d.target(p(2050.0, 525.0), r.size()),
+            Pos { x: 2000, y: 500 }
+        );
+        // 1.5x monitor: grip stays at the same quarter of the bigger window.
+        let big = Size {
+            width: 300,
+            height: 150,
+        };
+        assert_eq!(d.target(p(2050.0, 525.0), big), Pos { x: 1975, y: 488 });
     }
 }

@@ -615,10 +615,16 @@ impl AppView {
         }
         let Some(sh) = self.sh.as_mut() else { return };
         let Some(d) = sh.drag.as_mut() else { return };
-        let Some(msg) = nw_winctl::cursor_pos().and_then(|c| d.step(c)) else {
+        let Some(cur) = nw_winctl::cursor_pos() else {
             return;
         };
+        let Some(mut msg) = d.step(cur) else { return };
         let wr = nw_winctl::window_rect(sh.hwnd).unwrap_or_default();
+        // Absolute placement under the grip (relative deltas got lost while
+        // the deferred SetWindowPos lagged, and broke on a DPI resize).
+        let to = d.target(cur, wr.size());
+        msg["dx"] = json!(to.x - wr.x);
+        msg["dy"] = json!(to.y - wr.y);
         if let Some(p) = sh.state.drag(&msg, wr.pos()) {
             set_rects_later(sh.hwnd, vec![Rect::at(p, wr.size())], cx);
             if sh.state.on_window_move() {
@@ -658,7 +664,8 @@ impl AppView {
             Side::StartDrag => match (self.sh.as_mut(), nw_winctl::cursor_pos()) {
                 (Some(sh), Some(c)) => {
                     sh.swallow.disarm();
-                    sh.drag = Some(plan::Drag::new(c, self.st.mode));
+                    let wr = nw_winctl::window_rect(sh.hwnd).unwrap_or_default();
+                    sh.drag = Some(plan::Drag::new(c, self.st.mode, wr));
                 }
                 _ => window.start_window_move(),
             },

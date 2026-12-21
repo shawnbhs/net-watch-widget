@@ -82,7 +82,7 @@ glyph_enum!(
         Refresh => "refresh": "M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4",
         Close => "close": "M6 6l12 12M18 6L6 18",
         Resize => "resize": "M20 4L4 20M14 4h6v6M10 20H4v-6",
-        Update => "update": "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14",
+        Update => "update": "M12 13v8M8 17l4 4 4-4M4.393 15.269A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.436 8.284",
     }
 );
 

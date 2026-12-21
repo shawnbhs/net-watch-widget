@@ -418,7 +418,12 @@ mod tests {
         drop(w);
         drop(guard);
         assert!(!signal_show(name), "stale socket refuses");
-        assert!(matches!(acquire(name), Instance::First(_)));
+        // A child forked by a parallel test holds the flock until it execs.
+        let again = (0..200).any(|_| {
+            matches!(acquire(name), Instance::First(_))
+                || (std::thread::sleep(Duration::from_millis(10)), false).1
+        });
+        assert!(again, "lock released after drop");
     }
 
     /// macOS `sun_path` is 104 bytes: the socket name must stay short and stable.

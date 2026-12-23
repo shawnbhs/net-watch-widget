@@ -447,10 +447,18 @@ impl UpdateBackend for VelopackBackend {
 /// (app.rs:125-136, app.rs:226-236). A newer local package only exists after the
 /// user accepted, so velopack's default auto-apply on startup (app.rs:38,
 /// app.rs:182) does not bypass consent.
+/// `on_uninstall` runs on Windows only (velopack has no uninstall hook on
+/// Linux/macOS; there the user removes the app bundle and its login item).
 pub fn run_startup_hook(on_uninstall: impl FnOnce()) {
+    #[cfg(windows)]
     velopack::VelopackApp::build()
         .on_before_uninstall_fast_callback(|_| on_uninstall())
         .run();
+    #[cfg(not(windows))]
+    {
+        let _ = on_uninstall;
+        velopack::VelopackApp::build().run();
+    }
 }
 
 /// True when this exe runs from a Velopack install (not a dev / portable run).

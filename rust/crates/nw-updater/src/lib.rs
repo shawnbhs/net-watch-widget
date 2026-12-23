@@ -447,8 +447,16 @@ impl UpdateBackend for VelopackBackend {
 /// (app.rs:125-136, app.rs:226-236). A newer local package only exists after the
 /// user accepted, so velopack's default auto-apply on startup (app.rs:38,
 /// app.rs:182) does not bypass consent.
-pub fn run_startup_hook() {
-    velopack::VelopackApp::build().run();
+pub fn run_startup_hook(on_uninstall: impl FnOnce()) {
+    velopack::VelopackApp::build()
+        .on_before_uninstall_fast_callback(|_| on_uninstall())
+        .run();
+}
+
+/// True when this exe runs from a Velopack install (not a dev / portable run).
+pub fn is_installed() -> bool {
+    velopack::locator::auto_locate_app_manifest(velopack::locator::LocationContext::FromCurrentExe)
+        .is_ok()
 }
 
 // ------------------------------------------------------------ worker

@@ -100,6 +100,18 @@ impl RunEntry {
             _ => Repoint::Failed,
         }
     }
+    /// First run of an install: create the entry unless `marker` exists,
+    /// then write `marker`. Later runs never re-create it, so turning
+    /// autostart off in the OS sticks. Returns true when it was created.
+    pub fn enable_once(&self, marker: &Path) -> bool {
+        if marker.exists() {
+            return false;
+        }
+        let made = self.current().is_none()
+            && std::env::current_exe().is_ok_and(|exe| self.set(&command_for(&exe)));
+        let _ = std::fs::write(marker, b"1");
+        made
+    }
     /// [`RunEntry::repoint`] with this process's own exe.
     pub fn repoint_self(&self) -> Repoint {
         match std::env::current_exe() {

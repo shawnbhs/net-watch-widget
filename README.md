@@ -45,6 +45,11 @@ Step-by-step per OS: [docs/download/INSTALL.md](docs/download/INSTALL.md).
 
 ### First run
 
+After install the widget **starts with your computer** automatically (Windows
+`Run` key, macOS LaunchAgent, Linux `~/.config/autostart`). Turn it off the
+normal OS way (Windows: Settings → Apps → Startup); the widget never turns it
+back on. Uninstalling removes it.
+
 The builds are **not code-signed yet**, so each OS warns you once.
 
 - **Windows** — SmartScreen shows "Windows protected your PC". Click
@@ -58,9 +63,13 @@ The builds are **not code-signed yet**, so each OS warns you once.
 
 ### Updates
 
-- **In the app:** when a newer stable release exists the widget shows
-  **Update available — Accept**. Accepting downloads it from GitHub and
-  restarts the widget. Updates are delivered by [Velopack](https://velopack.io)
+- **In the app:** the widget checks GitHub when it starts and every 6 hours
+  (or now, with the footer's update button). When a newer stable release
+  exists you get a small **desktop notification** ("Net Watch X.Y.Z is
+  available"), a dot on the update button, and an **Update** card in both the
+  compact and full view. Press **Update**: it downloads from GitHub and
+  restarts the widget on the new version. **Later** hides the card until the
+  next check. Updates are delivered by [Velopack](https://velopack.io)
   through three channels (`win`, `linux`, `osx`), one per OS.
 - **Manually:** download the file for your OS from
   [Releases](https://github.com/shawnbhs/net-watch-widget/releases/latest)
@@ -169,7 +178,9 @@ you add one. See [Pets](#pets).
 
 ## Using it
 
-- **Drag the title bar** to move it. Position is remembered.
+- **Drag the title bar** (compact / full) or the tab (mini bar) to move it.
+  Position is remembered. The **lock** button in the footer turns blue when the
+  position is locked; dragging does nothing until you unlock it.
 - **Drag the bottom-right corner** to resize it — the whole widget scales, text
   and all. Double-click that corner to go back to normal size.
 - **Right-click anywhere** to switch between compact and full. On the mini
@@ -793,6 +804,17 @@ widget, and the import is retried.
 
 
 ---
+
+## What changed in 0.2.1
+
+- Update notification: a desktop notification plus an **Update** card (now in
+  compact view too) whenever a new release is out — one click to update.
+- Autostart is set up on install and removed on uninstall.
+- No console window next to the widget on Windows (CLI commands like
+  `net-watch migrate` still print to the terminal you run them from).
+- Dragging the widget works again on Windows.
+- The lock button turns blue while locked.
+- New app icon (Wi-Fi arcs, navy + cyan) on all three OSes.
 
 ## What changed in 0.2.0 / migrating from the old Electron app
 

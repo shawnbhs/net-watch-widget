@@ -719,15 +719,17 @@ impl IconButton {
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = Theme::of(cx);
+        // Active = accent blue ring + glyph (the lock reads "on" at a glance).
         let (border, bg) = if self.active {
-            (white(0.35), white(0.22))
+            (t.accent, white(0.14))
         } else {
             (t.edge_soft, white(0.08))
         };
+        let ink = if self.active { t.accent } else { t.ink };
         let icon = svg()
             .data(self.glyph.svg())
             .size(sx(13.))
-            .text_color(self.tone.unwrap_or(t.ink))
+            .text_color(self.tone.unwrap_or(ink))
             .when(self.spinning, |s| {
                 s.with_timed_transformation(TimedTransformation::rotation(
                     motion::SPIN,

@@ -1,4 +1,7 @@
 //! net-watch: the Rust/GPUI Net Watch widget binary.
+// GUI subsystem: no console window next to the widget. CLI routes re-attach
+// to the parent terminal (`attach_parent_console`) so their output still shows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
 mod cli;
@@ -10,9 +13,15 @@ use cli::Route;
 
 fn main() {
     // Velopack hook first: install/uninstall/update callbacks exit here.
-    nw_updater::run_startup_hook();
+    nw_updater::run_startup_hook(|| {
+        let _ = nw_winshell::autostart::RunEntry::run().remove();
+    });
     let args: Vec<String> = std::env::args().collect();
-    match cli::route(args) {
+    let route = cli::route(args);
+    if !matches!(route, Ok(Route::Widget(_))) {
+        attach_parent_console();
+    }
+    match route {
         Err(e) => e.exit(),
         Ok(Route::Acct(a)) => std::process::exit(nw_acct::run(a)),
         Ok(Route::Migrate(a)) => std::process::exit(nw_migrate::run_cli(&a)),
@@ -68,9 +77,15 @@ fn main() {
                         _guard = Some(g);
                     }
                 }
-                let _ = nw_winshell::autostart::RunEntry::run().repoint_self();
                 let dir = nw_core::app_data_dir(&cfg);
                 let _ = std::fs::create_dir_all(&dir);
+                // Installed builds start with the OS once (marker = done, so a
+                // user who later turns it off in the OS stays off).
+                let autostart = nw_winshell::autostart::RunEntry::run();
+                if nw_updater::is_installed() {
+                    let _ = autostart.enable_once(&dir.join(AUTOSTART_MARKER));
+                }
+                let _ = autostart.repoint_self();
                 logger::install(
                     nw_shelllogic::daylog::DayLog::new(
                         dir.join("logs"),
@@ -82,5 +97,18 @@ fn main() {
             }
             app::run(run, waiter);
         }
+    }
+}
+
+/// Data-dir marker: autostart was set up once for this install.
+const AUTOSTART_MARKER: &str = "autostart.init";
+
+/// Windows GUI-subsystem exe started from a terminal: write CLI output there.
+fn attach_parent_console() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        // SAFETY: plain call; fails harmlessly when there is no parent console.
+        let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
 }

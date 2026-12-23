@@ -568,6 +568,10 @@ mod sys {
         /// SC_MOVE | HTCAPTION: the "drag by caption" move loop.
         const SC_DRAGMOVE: usize = 0xF012;
         let Some(w) = alive(h) else { return false };
+        // GPUI holds mouse capture since WM_LBUTTONDOWN (SetCapture); the
+        // DefWindowProc move loop never starts while it does. Drop it first.
+        // SAFETY: plain call on this (the UI) thread.
+        let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
         // SAFETY: `w` is live; a posted message runs later, outside any borrow.
         unsafe { PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_DRAGMOVE), LPARAM(0)) }.is_ok()
     }

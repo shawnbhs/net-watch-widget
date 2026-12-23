@@ -51,6 +51,17 @@ pub fn side_effect(a: &Action, s: &UiState) -> Side {
     }
 }
 
+/// The version to announce with an OS notification: a new `Available` one
+/// not announced yet. `None` for every other state.
+pub fn announce(state: &nw_updater::UpdaterState, last: Option<&str>) -> Option<String> {
+    match state {
+        nw_updater::UpdaterState::Available { version, .. } if last != Some(version) => {
+            Some(version.clone())
+        }
+        _ => None,
+    }
+}
+
 /// A drag that moved leaves a click behind on mouse-up (the element moved
 /// with the window). React checked `d.moved` in the tab's onClick
 /// (App.jsx:1786-1790); here the shell drops that one click's actions.
@@ -673,6 +684,23 @@ mod tests {
             smoke_file(Path::new("T")),
             Path::new("T").join("net-watch-smoke-ok.txt")
         );
+    }
+
+    #[test]
+    fn announce_once_per_version() {
+        use nw_updater::UpdaterState as U;
+        let av = |v: &str| U::Available {
+            version: v.into(),
+            notes: String::new(),
+        };
+        assert_eq!(announce(&av("0.2.1"), None).as_deref(), Some("0.2.1"));
+        assert_eq!(announce(&av("0.2.1"), Some("0.2.1")), None);
+        assert_eq!(
+            announce(&av("0.2.2"), Some("0.2.1")).as_deref(),
+            Some("0.2.2")
+        );
+        assert_eq!(announce(&U::UpToDate, None), None);
+        assert_eq!(announce(&U::Downloading { pct: 5 }, None), None);
     }
 
     #[test]

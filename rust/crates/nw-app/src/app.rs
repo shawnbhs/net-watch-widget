@@ -106,6 +106,8 @@ pub struct AppView {
     overlay: Overlay,
     accounts: Option<AccountsUi>,
     updater: Option<nw_updater::UpdaterHandle>,
+    /// Last version announced with an OS notification (once per version).
+    announced: Option<String>,
     data_dir: PathBuf,
     /// Measured content size (logical px), written by the prepaint hook.
     measured: Rc<Cell<(f32, f32)>>,
@@ -220,6 +222,7 @@ impl AppView {
             host,
             accounts: None,
             updater: None,
+            announced: None,
             data_dir,
             measured: Rc::new(Cell::new((0.0, 0.0))),
             last_size: (0.0, 0.0),
@@ -371,6 +374,13 @@ impl AppView {
             }
         }
         if let Some(v) = self.updater.as_ref().and_then(|u| u.poll()) {
+            if let Some(ver) = plan::announce(&v.state, self.announced.as_deref()) {
+                nw_winshell::toast(
+                    &format!("Net Watch {ver} is available"),
+                    "Open the widget and press Update to install it.",
+                );
+                self.announced = Some(ver);
+            }
             self.st.update = Some(v);
             dirty = true;
         }
@@ -751,11 +761,18 @@ impl AppView {
             (s.sheet == Sheet::Picker).then(|| nw_screen_ai::picker_sheet(&s, cxs, window, app));
         match s.mode {
             Mode::Mini => vec![nw_screen_mini::mini_bar_with(&s, picker, cxs, window, app)],
-            Mode::Compact => vec![
-                nw_screen_compact::title_card(&s, cxs, window, app),
-                nw_screen_compact::compact_with(&s, picker, cxs, window, app),
-                nw_screen_chrome::footer(&s, cxs, window, app),
-            ],
+            Mode::Compact => {
+                let mut v = vec![
+                    nw_screen_compact::title_card(&s, cxs, window, app),
+                    nw_screen_compact::compact_with(&s, picker, cxs, window, app),
+                ];
+                // The update card shows in compact too, so nobody misses it.
+                if nw_screen_chrome::update_card(&s).is_some() {
+                    v.push(nw_screen_chrome::update_prompt(&s, cxs, window, app));
+                }
+                v.push(nw_screen_chrome::footer(&s, cxs, window, app));
+                v
+            }
             Mode::Full => {
                 let accounts = if s.sc.ai.get("accounts").is_some_and(Value::is_array) {
                     let ui = self

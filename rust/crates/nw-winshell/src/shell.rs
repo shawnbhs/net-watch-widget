@@ -227,6 +227,28 @@ mod sys {
         r.0 as isize > 32
     }
 
+    /// The AUMID Velopack set for this process (matches the Start-menu
+    /// shortcut, so Windows attributes and shows the toast); else the legacy id.
+    fn app_id() -> String {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::GetCurrentProcessExplicitAppUserModelID;
+        // SAFETY: on success the PWSTR is a CoTaskMem string we free once.
+        unsafe {
+            match GetCurrentProcessExplicitAppUserModelID() {
+                Ok(p) if !p.is_null() => {
+                    let s = p.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(p.0 as *const c_void));
+                    if s.is_empty() {
+                        TOAST_APP_ID.to_string()
+                    } else {
+                        s
+                    }
+                }
+                _ => TOAST_APP_ID.to_string(),
+            }
+        }
+    }
+
     pub fn show_toast(title: &str, msg: &str) -> windows::core::Result<()> {
         // SAFETY: per-thread COM init on our own short-lived thread, paired
         // with CoUninitialize below when it succeeded.
@@ -241,8 +263,7 @@ mod sys {
                 node.AppendChild(&tn.cast::<windows::Data::Xml::Dom::IXmlNode>()?)?;
             }
             let n = ToastNotification::CreateToastNotification(&doc)?;
-            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(TOAST_APP_ID))?
-                .Show(&n)
+            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id()))?.Show(&n)
         })();
         if co.is_ok() {
             // SAFETY: balances the successful CoInitializeEx on this thread.

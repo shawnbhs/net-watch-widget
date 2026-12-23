@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.1
+
+- Update notification: desktop notification + **Update** card (compact and
+  full) when a new release exists; one click downloads and restarts.
+- Autostart on install (once; turning it off in the OS sticks), removed on
+  uninstall.
+- Windows: no console window next to the widget; CLI routes re-attach to the
+  parent terminal.
+- Windows: drag works again (released GPUI's mouse capture before the OS move loop).
+- Lock button turns accent blue while locked.
+- New app icon (Wi-Fi arcs, navy + cyan) for Windows, macOS and Linux
+  (`packaging/gen_icon.py`).
+
 ## 0.2.0 — first Rust-only release
 
 - Removed the Electron + React app and the Python sidecar. The whole app is

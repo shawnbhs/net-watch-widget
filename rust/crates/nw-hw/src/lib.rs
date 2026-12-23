@@ -949,7 +949,10 @@ mod tests {
         drop(job); // what process exit does to the handle
         let t0 = std::time::Instant::now();
         while child.try_wait().unwrap().is_none() {
-            assert!(t0.elapsed() < Duration::from_secs(5), "child survived job close");
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "child survived job close"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }

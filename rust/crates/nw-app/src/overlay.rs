@@ -720,6 +720,7 @@ impl Overlay {
             show: true,
             focus: false,
             is_movable: false,
+            is_resizable: false,
             ..Default::default()
         };
         let (pets2, shared2, shim2) = (pets.clone(), self.shared.clone(), self.shim.clone());

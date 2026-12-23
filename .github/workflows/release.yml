@@ -34,6 +34,13 @@ jobs:
             echo "::error::release version '$want' != rust/Cargo.toml version '$have'. Bump rust/Cargo.toml, commit, then re-tag."
             exit 1
           fi
+          # Cargo.lock must carry the same version, or every `--locked` build
+          # (macOS pack) dies with "cannot update the lock file" (v0.2.0-v0.2.2).
+          lock=$(awk '/^name = "nw-app"$/{getline; gsub(/[" ]/,"",$0); sub(/^version=/,"",$0); print; exit}' rust/Cargo.lock)
+          if [ "$lock" != "$have" ]; then
+            echo "::error::rust/Cargo.lock has nw-app '$lock', Cargo.toml has '$have'. Run 'cargo update -w' in rust/ and commit Cargo.lock."
+            exit 1
+          fi
           echo "version $have OK"
 
   release:

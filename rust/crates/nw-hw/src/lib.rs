@@ -932,7 +932,6 @@ mod tests {
         assert!(t.elapsed() < Duration::from_millis(500));
     }
 
-    #[test]
     /// The stream child must not outlive a parent that never ran Drop
     /// (velopack apply = exit(0)): an orphan locked `current\\` for updates.
     #[cfg(windows)]
@@ -957,6 +956,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn run_with_timeout_collects_and_kills() {
         let me = std::env::current_exe().unwrap();
         let me = me.to_str().unwrap();

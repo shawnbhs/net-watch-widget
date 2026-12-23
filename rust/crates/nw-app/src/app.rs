@@ -1018,6 +1018,10 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
             },
             show: !hidden,
             focus: false,
+            // Size is owned by the app (mode, zoom grip, content height). With
+            // gpui's default `true` a frameless window answers HTTOP on its top
+            // band, so Windows resized it against our layout (clipped cards).
+            is_resizable: false,
             ..Default::default()
         };
         let data_dir2 = data_dir.clone();

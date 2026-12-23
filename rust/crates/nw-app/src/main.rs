@@ -79,6 +79,9 @@ fn main() {
                 }
                 let dir = nw_core::app_data_dir(&cfg);
                 let _ = std::fs::create_dir_all(&dir);
+                // Update.exe launches us with cwd = current\; every child we
+                // spawn inherits it and a survivor blocks the next apply.
+                let _ = std::env::set_current_dir(&dir);
                 // Installed builds start with the OS once (marker = done, so a
                 // user who later turns it off in the OS stays off).
                 let autostart = nw_winshell::autostart::RunEntry::run();

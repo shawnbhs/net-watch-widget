@@ -193,6 +193,59 @@ impl Latest {
 struct Stream {
     child: std::process::Child,
     latest: std::sync::Arc<Latest>,
+    /// Kill-on-close job: the child dies with this process even when Drop
+    /// never runs (velopack `exit(0)`, crash, kill). An orphan kept
+    /// `current\` as its cwd and blocked every update apply.
+    #[cfg(windows)]
+    _job: Option<job::Job>,
+}
+
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    /// Owned job handle; closing it (Drop or process exit) kills the child.
+    pub struct Job(HANDLE);
+    // SAFETY: a job HANDLE is a kernel object reference usable from any thread.
+    unsafe impl Send for Job {}
+    // SAFETY: the handle is never mutated after creation.
+    unsafe impl Sync for Job {}
+
+    impl Job {
+        pub fn assign(child: &std::process::Child) -> Option<Self> {
+            // SAFETY: null name/attributes are valid; result checked.
+            let job = Job(unsafe { CreateJobObjectW(None, None) }.ok()?);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: `info` is a valid, correctly sized struct for this class.
+            unsafe {
+                SetInformationJobObject(
+                    job.0,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            }
+            .ok()?;
+            // SAFETY: both handles are live; the child handle is borrowed only.
+            unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) }.ok()?;
+            Some(job)
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: owned handle, closed exactly once.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
 }
 
 impl Drop for Stream {
@@ -219,6 +272,8 @@ fn spawn_stream(exe: &str) -> Option<Stream> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().ok()?;
+    #[cfg(windows)]
+    let job = job::Job::assign(&child);
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
@@ -241,7 +296,12 @@ fn spawn_stream(exe: &str) -> Option<Stream> {
         }
         l2.changed.notify_all();
     });
-    Some(Stream { child, latest })
+    Some(Stream {
+        child,
+        latest,
+        #[cfg(windows)]
+        _job: job,
+    })
 }
 
 struct StreamState {
@@ -873,6 +933,27 @@ mod tests {
     }
 
     #[test]
+    /// The stream child must not outlive a parent that never ran Drop
+    /// (velopack apply = exit(0)): an orphan locked `current\\` for updates.
+    #[cfg(windows)]
+    #[test]
+    fn job_kills_child_when_handle_closes() {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("cmd")
+            .args(["/c", "ping -n 30 127.0.0.1 >nul"])
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn");
+        let job = super::job::Job::assign(&child).expect("job");
+        assert!(child.try_wait().unwrap().is_none());
+        drop(job); // what process exit does to the handle
+        let t0 = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            assert!(t0.elapsed() < Duration::from_secs(5), "child survived job close");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn run_with_timeout_collects_and_kills() {
         let me = std::env::current_exe().unwrap();
         let me = me.to_str().unwrap();

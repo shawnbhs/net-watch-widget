@@ -1039,7 +1039,7 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
                         nw_updater::spawn(
                             nw_updater::VelopackBackend::new(),
                             h.egress_gate(),
-                            || {},
+                            kill_own_children,
                         )
                         .ok()
                     });
@@ -1127,4 +1127,15 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
         })
         .detach();
     });
+}
+
+/// Right before velopack exits us to apply an update: end every process we
+/// started (nvidia-smi, probes, login terminals), so none of them holds a
+/// file or the cwd inside `current\` while Update.exe swaps it.
+fn kill_own_children() {
+    let me = std::process::id();
+    let table = nw_winshell::process_table();
+    for pid in nw_winshell::descendants(&table, me) {
+        let _ = nw_winshell::kill_pid(pid);
+    }
 }

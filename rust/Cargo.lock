@@ -4050,7 +4050,7 @@ dependencies = [
 
 [[package]]
 name = "nw-acct"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "nw-core",
  "nw-providers",
@@ -4063,7 +4063,7 @@ dependencies = [
 
 [[package]]
 name = "nw-app"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -4105,7 +4105,7 @@ dependencies = [
 
 [[package]]
 name = "nw-billing"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "hex",
  "log",
@@ -4122,7 +4122,7 @@ dependencies = [
 
 [[package]]
 name = "nw-bus"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "crossbeam-channel",
  "nw-geo",
@@ -4132,7 +4132,7 @@ dependencies = [
 
 [[package]]
 name = "nw-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -4141,7 +4141,7 @@ dependencies = [
 
 [[package]]
 name = "nw-credsources"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "base64",
  "nw-core",
@@ -4156,7 +4156,7 @@ dependencies = [
 
 [[package]]
 name = "nw-engine-ai"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "base64",
  "crossbeam-channel",
@@ -4183,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "nw-engine-net"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -4206,7 +4206,7 @@ dependencies = [
 
 [[package]]
 name = "nw-geo"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "ipnet",
  "nw-core",
@@ -4214,7 +4214,7 @@ dependencies = [
 
 [[package]]
 name = "nw-host"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -4233,7 +4233,7 @@ dependencies = [
 
 [[package]]
 name = "nw-hw"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -4244,7 +4244,7 @@ dependencies = [
 
 [[package]]
 name = "nw-login"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "libc",
  "nw-core",
@@ -4258,7 +4258,7 @@ dependencies = [
 
 [[package]]
 name = "nw-lookup"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "nw-core",
  "serde",
@@ -4269,7 +4269,7 @@ dependencies = [
 
 [[package]]
 name = "nw-migrate"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "log",
  "nw-core",
@@ -4283,7 +4283,7 @@ dependencies = [
 
 [[package]]
 name = "nw-netcut"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "base64",
  "log",
@@ -4297,7 +4297,7 @@ dependencies = [
 
 [[package]]
 name = "nw-netprobe"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -4312,7 +4312,7 @@ dependencies = [
 
 [[package]]
 name = "nw-petgen"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -4323,7 +4323,7 @@ dependencies = [
 
 [[package]]
 name = "nw-petmaker"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "gif",
  "image",
@@ -4337,7 +4337,7 @@ dependencies = [
 
 [[package]]
 name = "nw-pets-engine"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "fastrand",
  "serde",
@@ -4346,7 +4346,7 @@ dependencies = [
 
 [[package]]
 name = "nw-policy"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "fastrand",
  "log",
@@ -4359,7 +4359,7 @@ dependencies = [
 
 [[package]]
 name = "nw-ppi"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "log",
  "objc2-core-foundation",
@@ -4373,7 +4373,7 @@ dependencies = [
 
 [[package]]
 name = "nw-providers"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "base64",
  "hex",
@@ -4388,7 +4388,7 @@ dependencies = [
 
 [[package]]
 name = "nw-screen-accounts"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4401,7 +4401,7 @@ dependencies = [
 
 [[package]]
 name = "nw-screen-ai"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4414,7 +4414,7 @@ dependencies = [
 
 [[package]]
 name = "nw-screen-chrome"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4428,7 +4428,7 @@ dependencies = [
 
 [[package]]
 name = "nw-screen-compact"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4442,7 +4442,7 @@ dependencies = [
 
 [[package]]
 name = "nw-screen-full"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4455,7 +4455,7 @@ dependencies = [
 
 [[package]]
 name = "nw-screen-mini"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4469,7 +4469,7 @@ dependencies = [
 
 [[package]]
 name = "nw-screen-pets"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4483,7 +4483,7 @@ dependencies = [
 
 [[package]]
 name = "nw-secrets"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "keyring",
  "log",
@@ -4500,7 +4500,7 @@ dependencies = [
 
 [[package]]
 name = "nw-shelllogic"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "nw-core",
  "serde",
@@ -4511,7 +4511,7 @@ dependencies = [
 
 [[package]]
 name = "nw-shimeji"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "image",
  "log",
@@ -4523,14 +4523,14 @@ dependencies = [
 
 [[package]]
 name = "nw-shimeji-expr"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "fastrand",
 ]
 
 [[package]]
 name = "nw-transport"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "nw-core",
  "rustls",
@@ -4540,7 +4540,7 @@ dependencies = [
 
 [[package]]
 name = "nw-ui-kit"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4554,7 +4554,7 @@ dependencies = [
 
 [[package]]
 name = "nw-ui-state"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "nw-bus",
  "nw-shelllogic",
@@ -4566,14 +4566,14 @@ dependencies = [
 
 [[package]]
 name = "nw-uilogic"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "nw-updater"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "log",
@@ -4585,7 +4585,7 @@ dependencies = [
 
 [[package]]
 name = "nw-vault"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "nw-core",
  "nw-secrets",
@@ -4599,7 +4599,7 @@ dependencies = [
 
 [[package]]
 name = "nw-winctl"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "log",
  "nw-shelllogic",
@@ -4613,7 +4613,7 @@ dependencies = [
 
 [[package]]
 name = "nw-winshell"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arboard",
  "libc",

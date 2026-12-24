@@ -316,10 +316,14 @@ pub fn card_surface(s: &UiState) -> Surface {
     }
 }
 
+/// The running version (every crate shares `[workspace.package] version`).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// What the update prompt shows (U12, Shawn's decision).
 #[derive(Clone, Debug, PartialEq)]
 pub enum UpdateCard {
     Available {
+        current: String,
         title: String,
         notes: Option<String>,
     },
@@ -360,6 +364,7 @@ pub fn update_card(s: &UiState) -> Option<UpdateCard> {
     }
     match &v.state {
         UpdaterState::Available { version, notes } => Some(UpdateCard::Available {
+            current: format!("Current version {VERSION}"),
             title: format!("New version {version}"),
             notes: short_notes(notes),
         }),
@@ -485,10 +490,23 @@ pub fn footer(s: &UiState, cx: &Cx, window: &mut Window, app: &mut App) -> AnyEl
         .pr(sx(18.))
         .child(NetDot::new(up, busy))
         .child(
+            // Version under the status: beside it, the buttons lost their margin.
             div()
-                .text_size(sx(size::PILL))
-                .text_color(t.muted)
-                .child(glass_text(net_status_text(up, busy), &t)),
+                .flex()
+                .flex_col()
+                .line_height(relative(1.15))
+                .child(
+                    div()
+                        .text_size(sx(size::PILL))
+                        .text_color(t.muted)
+                        .child(glass_text(net_status_text(up, busy), &t)),
+                )
+                .child(
+                    div()
+                        .text_size(sx(size::HEAD))
+                        .text_color(t.faint)
+                        .child(glass_text(format!("v{VERSION}"), &t)),
+                ),
         )
         .child(div().flex_1());
     for b in footer_buttons(s, now) {
@@ -752,8 +770,19 @@ pub fn update_prompt(s: &UiState, cx: &Cx, window: &mut Window, app: &mut App) -
 
     let mut body = div().flex().flex_col().gap(sx(4.)).pb(sx(10.));
     match card {
-        UpdateCard::Available { title, notes } => {
+        UpdateCard::Available {
+            current,
+            title,
+            notes,
+        } => {
             body = body
+                .child(text_line(
+                    current,
+                    &t,
+                    t.muted,
+                    size::ROW_LABEL,
+                    FontWeight::NORMAL,
+                ))
                 .child(text_line(
                     title,
                     &t,
@@ -1124,6 +1153,7 @@ mod tests {
         assert_eq!(
             update_card(&fx("update_available")),
             Some(UpdateCard::Available {
+                current: format!("Current version {VERSION}"),
                 title: "New version 0.2.0".into(),
                 notes: Some("Faster start.\nFixes tab drag.".into()),
             })

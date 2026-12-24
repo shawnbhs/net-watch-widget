@@ -829,6 +829,12 @@ fn shred_all(root: &Path) {
         match e.file_type() {
             Ok(t) if t.is_dir() => shred_all(&p),
             Ok(t) if t.is_file() => shred(&p),
+            // Drop the link itself, never its target. Windows puts a
+            // deny-listed junction (INetCache\\Content.IE5) in a new profile
+            // and `remove_dir_all` cannot open that one.
+            Ok(t) if t.is_symlink() => {
+                let _ = std::fs::remove_dir(&p).or_else(|_| std::fs::remove_file(&p));
+            }
             _ => {}
         }
     }
@@ -966,5 +972,51 @@ mod keychain_tests {
                 .unwrap();
             assert_eq!(st.code(), Some(code), "{verb}");
         }
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    /// A link inside the sandbox goes away, what it points to stays.
+    #[test]
+    fn links_are_dropped_without_touching_their_target() {
+        let (root, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let keep = outside.path().join("keep.txt");
+        std::fs::write(&keep, "keep").unwrap();
+        let link = root.path().join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        #[cfg(windows)]
+        {
+            let run = |exe: &str, args: &[&std::ffi::OsStr]| {
+                let out = std::process::Command::new(exe).args(args).output().unwrap();
+                assert!(out.status.success(), "{exe}: {out:?}");
+            };
+            let l = link.as_os_str();
+            run(
+                "cmd",
+                &[
+                    "/c".as_ref(),
+                    "mklink".as_ref(),
+                    "/J".as_ref(),
+                    l,
+                    outside.path().as_os_str(),
+                ],
+            );
+            // Same ACL Windows sets: Everyone may not list it.
+            run(
+                "icacls",
+                &[l, "/deny".as_ref(), "*S-1-1-0:(RD)".as_ref(), "/L".as_ref()],
+            );
+        }
+        shred_all(root.path());
+        assert!(
+            std::fs::symlink_metadata(&link).is_err(),
+            "link still there"
+        );
+        std::fs::remove_dir_all(root.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&keep).unwrap(), "keep");
     }
 }

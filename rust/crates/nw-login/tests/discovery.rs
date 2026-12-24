@@ -187,18 +187,6 @@ fn windows_folders_are_searched_last() {
     assert_eq!(dirs.last().unwrap(), Path::new("/mnt/c/npm"));
 }
 
-fn files_under(dir: &Path) -> usize {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    rd.flatten()
-        .map(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => files_under(&e.path()),
-            _ => 1,
-        })
-        .sum()
-}
-
 /// Real sandbox + real CLIs, no sign-in: each login must stay alive waiting
 /// for the browser, and `claude` must be able to save a (dummy) secret to the
 /// file the widget reads. By hand: see `real_machine_finds_a_cli`.
@@ -236,9 +224,7 @@ fn real_machine_login_starts_and_can_save() {
         }
         println!("{provider}: login started and waits");
         mgr.destroy_sandbox(&b);
-        // Windows may hold the empty folder a little longer after a WSL login;
-        // what must never stay behind is a file.
-        assert_eq!(files_under(&b.dir), 0, "{provider}: files left behind");
+        assert!(!b.dir.exists(), "{provider}: sandbox left behind");
     }
     let home = std::env::home_dir();
     let path = cli_search_path(std::env::var_os("PATH").as_deref(), home.as_deref());

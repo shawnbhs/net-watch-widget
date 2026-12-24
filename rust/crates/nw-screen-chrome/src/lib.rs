@@ -768,6 +768,12 @@ pub fn update_prompt(s: &UiState, cx: &Cx, window: &mut Window, app: &mut App) -
             .on_click(cx.on(Action::UpdateLater))
     };
 
+    let refresh = || {
+        Pill::new("update-refresh", "Refresh")
+            .title("Check for a newer version now")
+            .on_click(cx.on(Action::UpdateCheckNow))
+    };
+
     let mut body = div().flex().flex_col().gap(sx(4.)).pb(sx(10.));
     match card {
         UpdateCard::Available {
@@ -800,16 +806,22 @@ pub fn update_prompt(s: &UiState, cx: &Cx, window: &mut Window, app: &mut App) -
                     ))
                 })
                 .when_some(note, |b, n| {
+                    let calm = [nw_updater::CHECKING_NOTE, nw_updater::NEWEST_NOTE];
+                    let colour = if calm.contains(&n.as_str()) {
+                        t.muted
+                    } else {
+                        t.warn
+                    };
                     b.child(text_line(
                         n,
                         &t,
-                        t.warn,
+                        colour,
                         size::ROW_LABEL,
                         FontWeight::NORMAL,
                     ))
                 })
                 .child(
-                    button_row().child(later()).child(
+                    button_row().child(refresh()).child(later()).child(
                         PrimaryButton::new("update-accept", "Update")
                             .title("Download the update and restart Net Watch")
                             .on_click(cx.on(Action::UpdateAccept)),
@@ -859,7 +871,12 @@ pub fn update_prompt(s: &UiState, cx: &Cx, window: &mut Window, app: &mut App) -
                         FontWeight::NORMAL,
                     ))
                 })
-                .child(button_row().child(later()).children(download()));
+                .child(
+                    button_row()
+                        .child(refresh())
+                        .child(later())
+                        .children(download()),
+                );
         }
         UpdateCard::NotInstalled { msg } => {
             body = body

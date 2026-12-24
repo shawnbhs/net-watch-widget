@@ -303,6 +303,11 @@ pub fn all(now_ms: f64) -> Vec<(&'static str, UiState)> {
     });
     upd.sheet = Sheet::Update;
     out.push(("update_available", upd.clone()));
+    let mut newest = upd.clone();
+    if let Some(v) = newest.update.as_mut() {
+        v.note = Some(nw_updater::NEWEST_NOTE.into());
+    }
+    out.push(("update_newest", newest));
     let mut dl = upd.clone();
     dl.update = Some(nw_updater::View {
         state: nw_updater::UpdaterState::Downloading { pct: 42 },

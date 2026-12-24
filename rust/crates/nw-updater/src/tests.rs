@@ -79,7 +79,10 @@ fn exhaustive_table() {
             // Check only from a resting state.
             if step.cmd == Some(Cmd::Check) {
                 assert!(
-                    matches!(s, S::Idle | S::UpToDate | S::Error { .. }) && ev == Event::CheckDue
+                    matches!(
+                        s,
+                        S::Idle | S::UpToDate | S::Error { .. } | S::Available { .. }
+                    ) && ev == Event::CheckDue
                 );
             }
             // Offline/blocked never surfaces a new error state.
@@ -139,9 +142,10 @@ fn happy_path_requires_accept() {
             next_check: Some(CHECK_INTERVAL)
         }
     );
-    // Timer firing while an offer is open does nothing (no re-check, no download).
+    // Timer or Refresh while an offer is open re-checks, never downloads.
     let (m, s) = m.transition(&Event::CheckDue);
-    assert!(matches!(m.state, UpdaterState::Available { .. }) && s.cmd.is_none());
+    assert!(matches!(m.state, UpdaterState::Available { .. }));
+    assert_eq!(s.cmd, Some(Cmd::Check));
     let (m, s) = m.transition(&Event::Accept);
     assert_eq!(
         (m.state.clone(), s.cmd),
@@ -159,12 +163,88 @@ fn happy_path_requires_accept() {
 }
 
 #[test]
+fn refresh_replaces_an_open_offer() {
+    let open = at(UpdaterState::Available {
+        version: "1.2.0".into(),
+        notes: String::new(),
+    });
+    let (m, _) = open.transition(&Event::CheckDue);
+    assert_eq!(m.note.as_deref(), Some(CHECKING_NOTE));
+    // same version: the card says so
+    let (same, _) = m.transition(&Event::Found(offer()));
+    assert_eq!(same.note.as_deref(), Some(NEWEST_NOTE));
+    // newer version: replaced in place
+    let newer = Offer {
+        version: "1.3.0".into(),
+        notes: String::new(),
+    };
+    let (new, _) = m.transition(&Event::Found(newer));
+    assert!(matches!(&new.state, UpdaterState::Available { version, .. } if version == "1.3.0"));
+    assert_eq!(new.note, None);
+    // a failed check keeps the offer usable
+    for f in [Failure::Transient("x".into()), Failure::Fatal("x".into())] {
+        let (bad, s) = m.transition(&Event::CheckFailed(f));
+        assert_eq!(bad.state, open.state);
+        assert_eq!(bad.note.as_deref(), Some(CHECK_FAILED_NOTE));
+        assert_eq!(s.next_check, Some(RETRY_BASE));
+        assert_eq!(bad.transition(&Event::Accept).1.cmd, Some(Cmd::Download));
+    }
+    // withdrawn release: the card goes away
+    let (gone, _) = m.transition(&Event::NoUpdate);
+    assert_eq!((gone.state, gone.note), (UpdaterState::UpToDate, None));
+}
+
+/// Feed that publishes a newer release after the first check.
+struct Moving {
+    checks: u32,
+    pending: String,
+    got: Arc<Mutex<Vec<String>>>,
+}
+
+impl UpdateBackend for Moving {
+    fn check(&mut self) -> Result<Option<Offer>, Failure> {
+        self.checks += 1;
+        self.pending = format!("1.{}.0", self.checks);
+        Ok(Some(Offer {
+            version: self.pending.clone(),
+            notes: String::new(),
+        }))
+    }
+    fn download(&mut self, _: &mut dyn FnMut(u8)) -> Result<(), Failure> {
+        self.got.lock().unwrap().push(self.pending.clone());
+        Ok(())
+    }
+    fn apply_and_restart(&mut self) -> Result<(), Failure> {
+        Err(Failure::Fatal("fake".into()))
+    }
+}
+
+#[test]
+fn worker_refresh_shows_newer_and_accept_installs_newest() {
+    let got = Arc::new(Mutex::new(vec![]));
+    let b = Moving {
+        checks: 0,
+        pending: String::new(),
+        got: got.clone(),
+    };
+    let h = spawn(b, || true, || {}).unwrap();
+    let shows = |want: &'static str| move |v: &View| matches!(&v.state, UpdaterState::Available { version, .. } if version == want);
+    wait_for(&h, shows("1.1.0"));
+    h.check_now();
+    wait_for(&h, shows("1.2.0"));
+    h.accept();
+    wait_for(&h, |v| matches!(v.state, UpdaterState::Error { .. }));
+    assert_eq!(*got.lock().unwrap(), ["1.3.0"]);
+}
+
+#[test]
 fn later_drops_offer_until_next_check() {
-    let (m, _) = at(UpdaterState::Available {
+    let (m, s) = at(UpdaterState::Available {
         version: "1.2.0".into(),
         notes: String::new(),
     })
     .transition(&Event::Later);
+    assert_eq!(s.next_check, Some(LATER_INTERVAL));
     assert_eq!(m.state, UpdaterState::Idle);
     let (m, s) = m.transition(&Event::Accept);
     assert_eq!((m.state, s.cmd), (UpdaterState::Idle, None));

@@ -42,7 +42,9 @@ pub const CHANNEL: &str = "osx";
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub const CHANNEL: &str = "linux";
 
-pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// Quiet time after the user pressed Later.
+pub const LATER_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// First quiet retry after an offline/blocked check; doubles, capped at [`CHECK_INTERVAL`].
 pub const RETRY_BASE: Duration = Duration::from_secs(2 * 60);
 /// Re-test the egress gate this often while it is closed (no request is sent).
@@ -55,6 +57,10 @@ pub const DOWNLOAD_TIMEOUT_MS: u64 = 60 * 60 * 1000;
 /// Shown when the app is a dev run (not installed by the Velopack Setup).
 pub const NOT_INSTALLED_NOTE: &str = "Updates are off: this copy was not installed by Setup.";
 /// Shown when an accepted download is cut by the network; the offer stays.
+/// Notes of a re-check made while an offer is on screen.
+pub const CHECKING_NOTE: &str = "Checking for a newer version\u{2026}";
+pub const NEWEST_NOTE: &str = "This is the newest version.";
+pub const CHECK_FAILED_NOTE: &str = "Could not check for a newer version (no connection).";
 pub const DOWNLOAD_RETRY_NOTE: &str = "Download interrupted (network). Press Accept to retry.";
 
 // ------------------------------------------------------------ state machine
@@ -144,7 +150,7 @@ impl Default for Machine {
 }
 
 /// Quiet retry delay after `fails` consecutive transient failures (1-based):
-/// 2, 4, 8 ... min, capped at 6 h.
+/// 2, 4, 8 ... min, capped at [`CHECK_INTERVAL`].
 pub fn backoff(fails: u32) -> Duration {
     let mult = 1u32
         .checked_shl(fails.saturating_sub(1))
@@ -176,6 +182,35 @@ impl Machine {
             (S::Idle | S::UpToDate | S::Error { .. }, Event::CheckDue) if self.installed => {
                 m.state = S::Checking;
                 step.cmd = Some(Cmd::Check);
+            }
+            // Re-check with the offer still on screen: the card stays, so a
+            // newer release replaces the old one without pressing Later.
+            (S::Available { .. }, Event::CheckDue) if self.installed => {
+                m.note = Some(CHECKING_NOTE.into());
+                step.cmd = Some(Cmd::Check);
+            }
+            (S::Available { version, .. }, Event::Found(o)) => {
+                m.note = (*version == o.version).then(|| NEWEST_NOTE.into());
+                m.state = S::Available {
+                    version: o.version.clone(),
+                    notes: o.notes.clone(),
+                };
+                m.offer = Some(o.clone());
+                m.fails = 0;
+                step.next_check = Some(CHECK_INTERVAL);
+            }
+            (S::Available { .. }, Event::CheckFailed(_)) => {
+                m.note = Some(CHECK_FAILED_NOTE.into());
+                m.fails = self.fails.saturating_add(1);
+                step.next_check = Some(backoff(m.fails));
+            }
+            // The offered release was withdrawn.
+            (S::Available { .. }, Event::NoUpdate) => {
+                m.state = S::UpToDate;
+                m.offer = None;
+                m.fails = 0;
+                m.note = None;
+                step.next_check = Some(CHECK_INTERVAL);
             }
             (S::Checking, Event::NoUpdate) => {
                 m.state = S::UpToDate;
@@ -213,6 +248,7 @@ impl Machine {
                 m.state = S::Idle;
                 m.offer = None;
                 m.note = None;
+                step.next_check = Some(LATER_INTERVAL);
             }
             (S::Downloading { pct }, Event::Progress(p)) => {
                 m.state = S::Downloading {
@@ -555,6 +591,14 @@ fn worker<B: UpdateBackend>(
         // Egress closed (Iranian / unverified IP): send nothing, retry later.
         if ev == Event::CheckDue && !egress_open() {
             due = Instant::now() + GATE_RETRY;
+            // An open offer must not leave a Refresh click unanswered.
+            if matches!(m.state, UpdaterState::Available { .. }) {
+                m.note = Some(CHECK_FAILED_NOTE.into());
+                let _ = views.send(View {
+                    state: m.state.clone(),
+                    note: m.note.clone(),
+                });
+            }
             continue;
         }
         let mut next = Some(ev);
@@ -579,6 +623,11 @@ fn worker<B: UpdateBackend>(
                     Failure::Transient("egress closed".into()),
                 )),
                 Some(Cmd::Download) => {
+                    // Install the newest release, not the one offered hours
+                    // ago. A failed check keeps the offer already accepted.
+                    if let Ok(Some(o)) = backend.check() {
+                        m.offer = Some(o);
+                    }
                     let r = backend.download(&mut |p| {
                         let (nm, _) = m.transition(&Event::Progress(p));
                         if nm != m {

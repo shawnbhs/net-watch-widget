@@ -47,6 +47,10 @@ pub trait Launcher: Send + Sync {
 /// `wsl.exe wslpath -a -u <root>` (ailogin.py:716-731). `None` = no WSL.
 pub trait WslPath: Send + Sync {
     fn to_wsl(&self, root: &Path) -> Option<String>;
+    /// Absolute in-distro path of a login CLI, `None` when not installed.
+    fn find_cli(&self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// `aiaccounts.cred_fingerprint` — non-secret identity, `None` when the
@@ -194,7 +198,15 @@ pub struct SandboxManager {
     pub windows: bool,
     live: Mutex<HashMap<String, Arc<Sandbox>>>,
     leftover: Mutex<Vec<PathBuf>>,
+    /// Discovered login argv per provider + when it was looked up.
+    found: Mutex<HashMap<String, Lookup>>,
 }
+
+/// When a CLI was looked up, and its login argv if there is one.
+type Lookup = (f64, Option<Vec<String>>);
+
+/// Seconds a "CLI not found" answer is kept (a hit is kept for good).
+const NOT_FOUND_TTL: f64 = 30.0;
 
 impl SandboxManager {
     #[allow(clippy::too_many_arguments)]
@@ -220,6 +232,7 @@ impl SandboxManager {
             windows: cfg!(windows),
             live: Mutex::new(HashMap::new()),
             leftover: Mutex::new(Vec::new()),
+            found: Mutex::new(HashMap::new()),
         }
     }
 
@@ -258,7 +271,7 @@ impl SandboxManager {
         {
             return false;
         }
-        if login_command(&self.settings, &s).is_none() {
+        if self.login_argv(&s).is_none() {
             return false;
         }
         let Ok(probe) = mkdtemp(&self.ctx.temp, "ailogin-probe-") else {
@@ -397,34 +410,74 @@ impl SandboxManager {
         let from_env = argv.is_none();
         let mut args = match argv {
             Some(a) if !a.is_empty() => a,
-            _ => login_command(&self.settings, &p)
-                .or_else(|| self.discover_cli(&p))
+            _ => self
+                .login_argv(&p)
                 .ok_or_else(|| format!("no login command configured for {p}"))?,
         };
         if from_env {
             args = wrap_wsl_login_command(&self.settings, &p, &args, sandbox.wsl_root.as_deref());
         }
+        let mut env = sandbox.env.clone();
+        // A GUI app's PATH is short on macOS/Linux; an npm-installed CLI
+        // still needs `node` from the same folders.
+        if !self.windows
+            && let Some(path) = self.search_path()
+        {
+            env.insert("PATH".into(), path.to_string_lossy().into_owned());
+        }
+        if cfg!(target_os = "macos") {
+            hide_keychain(&sandbox.dir, &mut env)
+                .map_err(|e| format!("could not prepare the login sandbox: {e}"))?;
+        }
         let child = self
             .launcher
-            .spawn(&args, &sandbox.env, &self.ctx.temp, self.windows && console)
+            .spawn(&args, &env, &self.ctx.temp, self.windows && console)
             .map_err(|e| format!("could not start the login command: {e}"))?;
         *sandbox.proc.lock() = Some(child);
         Ok(())
     }
 
-    /// Unix only: no configured command -> `claude`/`codex` found on PATH.
-    /// Windows keeps the Python rule (explicit config required).
+    /// The configured command, else a CLI found on this machine.
+    fn login_argv(&self, provider: &str) -> Option<Vec<String>> {
+        login_command(&self.settings, provider).or_else(|| self.discover_cli(provider))
+    }
+
+    fn search_path(&self) -> Option<std::ffi::OsString> {
+        let path = self
+            .base_env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(_, v)| v.as_ref());
+        crate::proc::cli_search_path(path, self.ctx.home.as_deref())
+    }
+
+    /// No configured command: `claude`/`codex` on this machine, then (Windows)
+    /// inside the default WSL distro.
     fn discover_cli(&self, provider: &str) -> Option<Vec<String>> {
-        #[cfg(unix)]
+        let mut found = self.found.lock();
+        if let Some((at, hit)) = found.get(provider)
+            && (hit.is_some() || self.ticker.now() - at < NOT_FOUND_TTL)
         {
-            let suffix = crate::spec::provider_env_spec(&self.settings, provider)?.login_suffix;
-            crate::proc::discover_login_argv(provider, &suffix, std::env::var_os("PATH").as_deref())
+            return hit.clone();
         }
-        #[cfg(not(unix))]
-        {
-            let _ = provider;
-            None
-        }
+        let suffix = self.spec(provider)?.login_suffix;
+        let argv =
+            crate::proc::discover_login_argv(provider, &suffix, self.search_path().as_deref())
+                .or_else(|| {
+                    let exe = self.windows.then(|| self.wsl.find_cli(provider))??;
+                    let mut cmd = shlex_quote(&exe);
+                    // Any other suffix is added by `wrap_wsl_login_command`.
+                    if suffix.is_empty() && provider == "codex" {
+                        cmd += " login";
+                    }
+                    Some(
+                        ["wsl.exe", "--", "bash", "-lic", &cmd]
+                            .map(String::from)
+                            .to_vec(),
+                    )
+                });
+        found.insert(provider.into(), (self.ticker.now(), argv.clone()));
+        argv
     }
 
     /// ailogin.py:886-911.
@@ -716,6 +769,29 @@ fn py_repr(s: &str) -> String {
     }
 }
 
+/// macOS: a sandboxed HOME has no keychain, and `claude` then drops the new
+/// login instead of saving it. A `security` that answers "item not found" and
+/// refuses writes makes it use its own 0600 file, inside the sandbox, as on
+/// Linux. Only the login child sees it; the real keychain is never touched.
+fn hide_keychain(root: &Path, env: &mut BTreeMap<String, String>) -> std::io::Result<()> {
+    let bin = root.join("bin");
+    create_private_dir_all(&bin)?;
+    let tool = bin.join("security");
+    std::fs::write(
+        &tool,
+        "#!/bin/sh\n[ \"$1\" = find-generic-password ] && exit 44\nexit 1\n",
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let path = env.get("PATH").map_or("/usr/bin:/bin", String::as_str);
+    let path = format!("{}:{path}", bin.display());
+    env.insert("PATH".into(), path);
+    Ok(())
+}
+
 /// `tempfile.mkdtemp(prefix=…)` in `base`, mode 0700 on unix.
 pub fn mkdtemp(base: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     for _ in 0..100 {
@@ -870,4 +946,25 @@ pub fn wrap_wsl_login_command(
     out.extend(rest[..2].iter().cloned());
     out.push(prefix + &cmd);
     out
+}
+
+#[cfg(all(test, unix))]
+mod keychain_tests {
+    use super::*;
+
+    #[test]
+    fn child_sees_an_empty_read_only_keychain() {
+        let d = tempfile::tempdir().unwrap();
+        let mut env = BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+        hide_keychain(d.path(), &mut env).unwrap();
+        let first = std::env::split_paths(&env["PATH"]).next().unwrap();
+        assert_eq!(first, d.path().join("bin"));
+        for (verb, code) in [("find-generic-password", 44), ("-i", 1)] {
+            let st = std::process::Command::new(first.join("security"))
+                .arg(verb)
+                .status()
+                .unwrap();
+            assert_eq!(st.code(), Some(code), "{verb}");
+        }
+    }
 }

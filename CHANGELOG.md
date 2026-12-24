@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.8
+
+- Windows: adding a Claude or Codex account works without a `.env`. The CLI is
+  found on this machine or inside the default WSL distro.
+- macOS: a new Claude login is saved. The isolated sign-in had no keychain, so
+  the CLI dropped the login after the browser step.
+- macOS and Linux: CLIs in the usual per-user folders are found even when the
+  widget starts from Finder, a desktop file or autostart.
+- `.env` is also read from the app data folder, so updates no longer remove it.
+
 ## 0.2.1
 
 - Update notification: desktop notification + **Update** card (compact and

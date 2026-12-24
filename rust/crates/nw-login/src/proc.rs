@@ -177,11 +177,44 @@ fn signal_group(pid: u32, sig: libc::c_int) -> bool {
     unsafe { libc::killpg(pgid, sig) == 0 }
 }
 
-/// PATH lookup of a login CLI (`claude`, `codex`, `gh`) without a shell.
-/// Unix discovery used when no `AI_LOGIN_CMD_*` is configured.
+/// `path_var` plus the usual per-user CLI install folders: an app started from
+/// Finder, a desktop file or autostart gets a PATH without them. Relative
+/// entries are dropped so nothing is ever run from the working directory.
+pub fn cli_search_path(
+    path_var: Option<&std::ffi::OsStr>,
+    home: Option<&Path>,
+) -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(path_var?).collect();
+    if let Some(h) = home {
+        let user: &[&str] = if cfg!(windows) {
+            &[".local/bin", "AppData/Roaming/npm", ".bun/bin"]
+        } else {
+            &[".local/bin", ".npm-global/bin", ".bun/bin", ".volta/bin"]
+        };
+        dirs.extend(user.iter().map(|d| h.join(d)));
+        if let Ok(rd) = std::fs::read_dir(h.join(".nvm/versions/node")) {
+            dirs.extend(rd.flatten().map(|v| v.path().join("bin")));
+        }
+    }
+    if cfg!(unix) {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(Into::into));
+        // The Linux build inside WSL: Windows folders last, their CLIs are
+        // Windows programs.
+        dirs.sort_by_key(|d| d.starts_with("/mnt"));
+    }
+    std::env::join_paths(dirs.iter().filter(|d| d.is_absolute())).ok()
+}
+
+/// PATH lookup of a login CLI (`claude`, `codex`) without a shell. Windows
+/// takes `.exe` then `.cmd`; the bare name there is npm's sh script.
 pub fn which_in(name: &str, path_var: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    let names = if cfg!(windows) {
+        vec![format!("{name}.exe"), format!("{name}.cmd")]
+    } else {
+        vec![name.to_string()]
+    };
     std::env::split_paths(path_var?)
-        .map(|d| d.join(name))
+        .flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>())
         .find(|p| is_exec(p))
 }
 
@@ -199,7 +232,7 @@ fn is_exec(p: &Path) -> bool {
     }
 }
 
-/// Default login argv on Unix: `<cli> auth login` (claude) / `<cli> login` (codex).
+/// Default login argv: `<cli> auth login` (claude) / `<cli> login` (codex).
 pub fn discover_login_argv(
     provider: &str,
     suffix: &[String],
@@ -309,36 +342,61 @@ impl WslPath for RealWslPath {
         if arg.starts_with('-') {
             return None; // never let a path be parsed as a wsl/wslpath option
         }
-        let mut cmd = Command::new("wsl.exe");
-        cmd.args(["wslpath", "-a", "-u", &arg])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        let mut child = cmd.spawn().ok()?;
-        let mut stdout = child.stdout.take()?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut out = String::new();
-            let _ = stdout.read_to_string(&mut out); // EOF == process exit
-            let _ = tx.send(out);
-        });
-        let Ok(out) = rx.recv_timeout(std::time::Duration::from_secs(10)) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        };
-        if !child.wait().ok()?.success() {
-            return None;
-        }
-        let s = out.trim().to_string();
-        (!s.is_empty()).then_some(s)
+        run_wsl(&["wslpath", "-a", "-u", &arg], 10)
     }
+
+    fn find_cli(&self, name: &str) -> Option<String> {
+        if !cfg!(windows) || !name.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        // /mnt/ hits are Windows shims seen through interop. The marker keeps
+        // profile output (motd) out of the answer.
+        // ponytail: nvm inside WSL is not searched (its `node` would be missing
+        // in the sandboxed HOME); such setups set AI_LOGIN_CMD_*.
+        let script = format!(
+            "PATH=\"$PATH:$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin\"; \
+             echo \"nwcli:$(type -aP {name} | grep -v ^/mnt/ | head -n1)\""
+        );
+        run_wsl(&["-e", "bash", "-lc", &script], 20)?
+            .lines()
+            .find_map(|l| l.strip_prefix("nwcli:"))
+            .filter(|p| p.starts_with('/'))
+            .map(String::from)
+    }
+}
+
+/// `wsl.exe <args>` without a window; trimmed stdout, `None` on failure or
+/// after `secs`.
+fn run_wsl(args: &[&str], secs: u64) -> Option<String> {
+    let mut cmd = Command::new("wsl.exe");
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut out = String::new();
+        let _ = stdout.read_to_string(&mut out); // EOF == process exit
+        let _ = tx.send(out);
+    });
+    let Ok(out) = rx.recv_timeout(std::time::Duration::from_secs(secs)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    if !child.wait().ok()?.success() {
+        return None;
+    }
+    let s = out.trim().to_string();
+    (!s.is_empty()).then_some(s)
 }
 
 #[cfg(all(test, unix))]

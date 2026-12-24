@@ -23,12 +23,11 @@ pub struct LoginSettings {
 }
 
 impl LoginSettings {
-    /// `.env` beside the executable (same parser as core: `nw_core::parse_env`)
-    /// plus the real process environment.
+    /// The app's `.env` files (`nw_core::load_env_files`) plus the real
+    /// process environment.
     pub fn load_default() -> Self {
-        let text = std::fs::read_to_string(nw_core::exe_dir().join(".env")).unwrap_or_default();
         Self {
-            file: nw_core::parse_env(&text),
+            file: nw_core::load_env_files(),
             env: std::env::vars().collect(),
         }
     }

@@ -425,7 +425,7 @@ impl SandboxManager {
         {
             env.insert("PATH".into(), path.to_string_lossy().into_owned());
         }
-        if cfg!(target_os = "macos") {
+        if cfg!(target_os = "macos") && !self.windows {
             hide_keychain(&sandbox.dir, &mut env)
                 .map_err(|e| format!("could not prepare the login sandbox: {e}"))?;
         }

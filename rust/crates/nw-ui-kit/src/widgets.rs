@@ -7,11 +7,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::theme::sx;
+use crate::theme::{sx, zoom};
 use gpui::{
-    AnyElement, AnyView, App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, IntoElement,
-    ParentElement, Rgba, SharedString, StyleRefinement, Styled, TimedTransformation,
-    Transformation, Window, div, prelude::*, relative, svg,
+    AnyElement, AnyView, App, BoxShadow, ClickEvent, Div, ElementId, EntityId, FontWeight, Global,
+    IntoElement, ParentElement, Pixels, Rgba, SharedString, Size, StyleRefinement, Styled,
+    TimedTransformation, Transformation, Window, div, prelude::*, relative, svg,
 };
 
 use crate::glyphs::{FooterGlyph, MarkKind, Provider, SectionGlyph};
@@ -52,6 +52,47 @@ pub fn glass_text(text: impl Into<SharedString>, t: &Theme) -> AnyElement {
 
 // ------------------------------------------------------------------ tooltip
 
+/// A tooltip that wants to be shown, already measured.
+#[derive(Clone)]
+pub struct TipReq {
+    /// The [`Tip`] entity; the same id is passed to [`TipHost::hide`].
+    pub owner: EntityId,
+    pub text: SharedString,
+    /// Logical size in the window it was measured in, at `zoom`.
+    pub size: Size<Pixels>,
+    pub zoom: f32,
+}
+
+type ShowTip = Rc<dyn Fn(TipReq, &mut Window, &mut App)>;
+type HideTip = Rc<dyn Fn(EntityId, &mut App)>;
+
+/// Shows tooltips outside the window that owns them (gpui clips them to it).
+/// Not installed: tooltips are painted inside the window.
+#[derive(Clone)]
+pub struct TipHost {
+    pub show: ShowTip,
+    pub hide: HideTip,
+}
+
+impl Global for TipHost {}
+
+/// The tooltip box.
+pub fn tip_bubble(text: SharedString, t: &Theme) -> Div {
+    div()
+        .font(t.font())
+        .text_size(sx(size::ROW_LABEL))
+        .line_height(relative(1.4))
+        .text_color(t.ink)
+        .bg(t.tooltip_bg)
+        .border_1()
+        .border_color(t.edge)
+        .rounded(sx(radius::MD))
+        .px(sx(8.))
+        .py(sx(4.))
+        .max_w(sx(280.))
+        .child(text)
+}
+
 /// Tooltip view. Every React `title=` becomes one of these (F5 §10 note 7).
 pub struct Tip {
     text: SharedString,
@@ -59,23 +100,32 @@ pub struct Tip {
 
 impl Render for Tip {
     fn render(&mut self, _window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        let t = Theme::of(cx);
+        let bubble = tip_bubble(self.text.clone(), &Theme::of(cx));
+        let Some(host) = cx.try_global::<TipHost>().cloned() else {
+            return bubble
+                .shadow(vec![
+                    BoxShadow::new(sx(0.), sx(4.), gpui::black().opacity(0.35))
+                        .blur_radius(sx(12.)),
+                ])
+                .into_any_element();
+        };
+        // Laid out here only to be measured; the host paints it.
+        let (owner, text, zoom) = (cx.entity_id(), self.text.clone(), zoom());
         div()
-            .font(t.font())
-            .text_size(sx(size::ROW_LABEL))
-            .line_height(relative(1.4))
-            .text_color(t.ink)
-            .bg(t.tooltip_bg)
-            .border_1()
-            .border_color(t.edge)
-            .rounded(sx(radius::MD))
-            .px(sx(8.))
-            .py(sx(4.))
-            .max_w(sx(280.))
-            .shadow(vec![
-                BoxShadow::new(sx(0.), sx(4.), gpui::black().opacity(0.35)).blur_radius(sx(12.)),
-            ])
-            .child(self.text.clone())
+            .invisible()
+            .on_children_prepainted(move |b, window, cx| {
+                if let Some(b) = b.first() {
+                    let req = TipReq {
+                        owner,
+                        text: text.clone(),
+                        size: b.size,
+                        zoom,
+                    };
+                    (host.show)(req, window, cx);
+                }
+            })
+            .child(bubble)
+            .into_any_element()
     }
 }
 
@@ -84,7 +134,19 @@ pub fn tooltip(
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text: SharedString = text.into();
-    move |_, cx| cx.new(|_| Tip { text: text.clone() }).into()
+    move |_, cx| {
+        cx.new(|cx| {
+            let id = cx.entity_id();
+            cx.on_release(move |_: &mut Tip, cx| {
+                if let Some(host) = cx.try_global::<TipHost>().cloned() {
+                    (host.hide)(id, cx);
+                }
+            })
+            .detach();
+            Tip { text: text.clone() }
+        })
+        .into()
+    }
 }
 
 // ------------------------------------------------------------------ card

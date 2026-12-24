@@ -104,6 +104,7 @@ pub struct AppView {
     host: Option<Host>,
     pets: Rc<RefCell<PetsRuntime>>,
     overlay: Overlay,
+    tip: crate::tip::TipWindow,
     accounts: Option<AccountsUi>,
     updater: Option<nw_updater::UpdaterHandle>,
     /// Last version announced with an OS notification (once per version).
@@ -218,6 +219,7 @@ impl AppView {
         Self {
             pets: Rc::new(RefCell::new(pets)),
             overlay,
+            tip: Default::default(),
             st,
             host,
             accounts: None,
@@ -401,6 +403,11 @@ impl AppView {
         dirty |= self.pets.borrow_mut().tick(now);
         dirty |= self.pets_jobs(cx);
         self.overlay.sync(&self.pets, cx);
+        let busy = self
+            .sh
+            .as_ref()
+            .is_some_and(|s| s.fs_hidden || s.drag.is_some());
+        self.tip.tick(busy, cx);
         if self.sh.is_some() {
             dirty |= self.shell_tick(fg, cx);
             dirty |= self.recompute_ppi_zoom();
@@ -548,7 +555,8 @@ impl AppView {
             }
         }
 
-        if inst >= sh.topmost_at && !sh.fs_hidden {
+        // Raising the widget would put it over its own tooltip.
+        if inst >= sh.topmost_at && !sh.fs_hidden && !self.tip.is_open() {
             sh.topmost_at = inst + Duration::from_secs(5);
             nw_winctl::post_topmost(hwnd);
         }
@@ -806,6 +814,7 @@ impl Render for AppView {
             cx.notify();
         }
         set_zoom(self.eff_zoom());
+        self.tip.set_strip(self.st.mode == Mode::Mini);
         let t = Theme::of(cx);
         let me = cx.entity().downgrade();
         let me2 = me.clone();
@@ -1031,6 +1040,7 @@ pub fn run(run: Run, waiter: Option<nw_winshell::instance::ShowWaiter>) {
                 let mut v = AppView::new(st, host, data_dir2, cx.focus_handle());
                 if let (Some((state, start)), Some(hwnd)) = (shell0, hwnd) {
                     v.init_shell(hwnd, state, start.bounds, fs_enabled, show_rx.take());
+                    v.tip.install(cx);
                 }
                 v.backdrop = !frameless;
                 if !fake

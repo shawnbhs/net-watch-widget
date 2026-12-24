@@ -33,5 +33,5 @@ pub use scroll::FadeScroll;
 pub use theme::{Hue, Surface, Theme, set_zoom, sx, zoom};
 pub use widgets::{
     Card, CardHead, Cell, CountryChip, Figure, IconButton, NetDot, Pill, PrimaryButton,
-    ProviderIcon, Row, SectionIcon, Tip, glass_text, pair, tooltip,
+    ProviderIcon, Row, SectionIcon, Tip, TipHost, TipReq, glass_text, pair, tip_bubble, tooltip,
 };

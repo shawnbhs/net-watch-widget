@@ -10,8 +10,8 @@ use std::time::Duration;
 use crate::theme::{sx, zoom};
 use gpui::{
     AnyElement, AnyView, App, BoxShadow, ClickEvent, Div, ElementId, EntityId, FontWeight, Global,
-    IntoElement, ParentElement, Pixels, Rgba, SharedString, Size, StyleRefinement, Styled, TimedTransformation,
-    Transformation, Window, div, prelude::*, relative, svg,
+    IntoElement, ParentElement, Pixels, Rgba, SharedString, Size, StyleRefinement, Styled,
+    TimedTransformation, Transformation, Window, div, prelude::*, relative, svg,
 };
 
 use crate::glyphs::{FooterGlyph, MarkKind, Provider, SectionGlyph};
@@ -104,7 +104,8 @@ impl Render for Tip {
         let Some(host) = cx.try_global::<TipHost>().cloned() else {
             return bubble
                 .shadow(vec![
-                    BoxShadow::new(sx(0.), sx(4.), gpui::black().opacity(0.35)).blur_radius(sx(12.)),
+                    BoxShadow::new(sx(0.), sx(4.), gpui::black().opacity(0.35))
+                        .blur_radius(sx(12.)),
                 ])
                 .into_any_element();
         };

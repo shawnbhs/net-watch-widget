@@ -14,8 +14,8 @@ use serde_json::Value;
 
 use crate::geometry::{
     Along, AlongF, Display, Edge, FULL_SIZE, Home, Point, Pos, Rect, Size, clamp_to_screen,
-    default_free, display_nearest_point, find_display, on_some_display, resolve_along_f,
-    resolve_edge, tab_bounds_f,
+    default_free, display_nearest_point, find_display, keep_on_screen, on_some_display,
+    resolve_along_f, resolve_edge, tab_bounds_f,
 };
 use crate::position::{LoadedPosition, SavedPosition};
 use crate::validate::{finite_coord, finite_size, js_round, js_to_number};
@@ -258,7 +258,15 @@ impl ShellState {
             fx.push(Effect::Save);
             return fx;
         }
-        fx.push(Effect::SetBounds(Rect::at(window.pos(), size)));
+        let r = Rect::at(window.pos(), size);
+        // Content growth must not push the widget past the monitor edge. A
+        // widget still in the hand is left alone; drag_end settles it. `moving`
+        // outlives the drop, and the new monitor's zoom resizes right then.
+        fx.push(Effect::SetBounds(if self.dragging {
+            r
+        } else {
+            keep_on_screen(displays, r, window.centre())
+        }));
         fx
     }
 
@@ -280,12 +288,19 @@ impl ShellState {
         })
     }
 
-    /// main.js:1662-1669 `drag-end`: snap a tab, stop dragging, save.
+    /// main.js:1662-1669 `drag-end`: snap a tab, or pull the free widget back
+    /// inside the monitor it was dropped on; stop dragging, save.
     pub fn drag_end(&mut self, window: Rect, displays: &[Display]) -> Vec<Effect> {
         let mut fx = if self.tabbed {
             self.snap_tab(window, displays)
         } else {
-            vec![]
+            let at = self.pointer.unwrap_or_else(|| window.centre());
+            let r = keep_on_screen(displays, window, at);
+            if r == window {
+                vec![]
+            } else {
+                vec![Effect::SetBounds(r)]
+            }
         };
         self.dragging = false;
         fx.push(Effect::Save);
@@ -805,6 +820,69 @@ mod tests {
         assert_eq!(
             s.drag_end(Rect::new(0, 0, 380, 560), &two()),
             vec![Effect::Save]
+        );
+    }
+
+    #[test]
+    fn free_widget_stays_inside_one_monitor() {
+        let ds = two(); // A: 0..2560, work bottom 1552; B sits left of A
+        let drop = |win: Rect, x: f64, y: f64| {
+            let mut s = ShellState {
+                dragging: true,
+                pointer: Some(Point { x, y }),
+                ..Default::default()
+            };
+            s.drag_end(win, &ds)
+        };
+        // hanging off the bottom right: pulled back, then saved
+        assert_eq!(
+            drop(Rect::new(2400, 1300, 380, 560), 2450.0, 1310.0),
+            vec![
+                Effect::SetBounds(Rect::new(2180, 1552 - 560, 380, 560)),
+                Effect::Save
+            ]
+        );
+        // straddling A|B with the cursor on B: goes fully onto B, not back to A
+        let fx = drop(Rect::new(-100, 100, 380, 560), -50.0, 110.0);
+        assert_eq!(
+            fx[0],
+            Effect::SetBounds(Rect::new(-380, 100, 380, 560)),
+            "{fx:?}"
+        );
+        // same spot, cursor on A: goes fully onto A
+        let fx = drop(Rect::new(-100, 100, 380, 560), 50.0, 110.0);
+        assert_eq!(fx[0], Effect::SetBounds(Rect::new(0, 100, 380, 560)));
+
+        // content grows near the bottom edge: moves up instead of spilling out
+        let mut s = ShellState::default();
+        let win = Rect::new(500, 1000, 380, 500);
+        let grow = json!({"width":380,"height":900});
+        assert_eq!(
+            s.resize(&grow, win, &ds).last(),
+            Some(&Effect::SetBounds(Rect::new(500, 1552 - 900, 380, 900)))
+        );
+        // taller than the monitor: the top stays reachable
+        assert_eq!(
+            s.resize(&json!({"width":380,"height":5000}), win, &ds)
+                .last(),
+            Some(&Effect::SetBounds(Rect::new(500, 0, 380, 5000)))
+        );
+        // mid-drag, or no display list (non-Windows stub): position untouched
+        assert_eq!(
+            s.resize(&grow, win, &[]).last(),
+            Some(&Effect::SetBounds(Rect::new(500, 1000, 380, 900)))
+        );
+        s.dragging = true;
+        assert_eq!(
+            s.resize(&grow, win, &ds).last(),
+            Some(&Effect::SetBounds(Rect::new(500, 1000, 380, 900)))
+        );
+        // just dropped (frost still hidden): the resize is already clamped
+        s.dragging = false;
+        s.moving = true;
+        assert_eq!(
+            s.resize(&grow, win, &ds).last(),
+            Some(&Effect::SetBounds(Rect::new(500, 1552 - 900, 380, 900)))
         );
     }
 

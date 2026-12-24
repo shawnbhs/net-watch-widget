@@ -320,6 +320,21 @@ pub fn clamp_to_screen(displays: &[Display], pos: Pos, size: Size) -> Pos {
     }
 }
 
+/// Keep the whole of `r` inside the work area of the display nearest `at`
+/// (cursor or window centre, NOT the top-left: a widget carried mostly onto
+/// the next monitor must stay there). Larger than the work area: the top-left
+/// wins, so the title card stays reachable. No displays known: unchanged.
+pub fn keep_on_screen(displays: &[Display], r: Rect, at: Point) -> Rect {
+    let Some(a) = display_nearest_point(displays, at).map(|d| d.work_area) else {
+        return r;
+    };
+    let pos = Pos {
+        x: r.x.min(a.right() - r.width).max(a.x),
+        y: r.y.min(a.bottom() - r.height).max(a.y),
+    };
+    Rect::at(pos, r.size())
+}
+
 /// main.js:889-893 `alongStop`: inset from a corner, or centred.
 pub fn along_stop(along: Along, origin: i32, extent: i32, size: i32) -> i32 {
     match along {

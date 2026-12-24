@@ -8,6 +8,7 @@ mod cli;
 mod logger;
 mod overlay;
 mod plan;
+mod tip;
 
 use cli::Route;
 

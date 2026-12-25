@@ -489,9 +489,12 @@ You can also build that folder by hand and copy it into `<app data>/pets/`.
 ## Configuration
 
 Everything is optional. **The widget runs correctly with no configuration at
-all.** To change something, put a `.env` file (`KEY=VALUE` lines) in
-the **same folder as the executable** (`net-watch` / `net-watch.exe`; inside
-`NetWatch.app/Contents/MacOS/` on macOS); restart the widget after editing it.
+all.** To change something, put a `.env` file (`KEY=VALUE` lines) in the
+**app data folder**, which updates never touch: `%APPDATA%\net-watch-rs` on
+Windows, `~/Library/Application Support/net-watch-rs` on macOS,
+`~/.config/net-watch-rs` on Linux. Restart the widget after editing it. A
+`.env` next to the executable is read too, but an update removes it; when both
+set a key, the app data folder wins.
 A `.env` value wins over the process environment, which wins over the default.
 
 | Key | Default | What it does |
@@ -554,8 +557,10 @@ background refresh into a manual re-login.
 If a login does expire, the note line becomes **"login expired — click to sign
 in"**. Clicking opens a console running the CLI's own login. The sign-in itself
 is a browser round-trip — the widget cannot and does not automate it, and it
-never handles your password. If the CLIs are not on your Windows PATH, set
-`AI_LOGIN_CMD_CLAUDE` / `AI_LOGIN_CMD_CODEX` in `.env`.
+never handles your password. The CLIs are looked up on your PATH, in the usual
+per-user install folders and, on Windows, inside the default WSL distro. If
+yours live somewhere else, set `AI_LOGIN_CMD_CLAUDE` / `AI_LOGIN_CMD_CODEX` in
+`.env`.
 
 ### "credentials stale" vs "login expired"
 

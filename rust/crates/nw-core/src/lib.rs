@@ -70,11 +70,12 @@ pub struct Config {
 }
 
 impl Config {
-    /// Load `.env` next to the executable (Rust build) — mirrors
-    /// `dirname(core.__file__)/.env` (core.py:52). Missing file = empty.
+    /// The real `.env` files (see [`load_env_files`]). Missing file = empty.
     pub fn load_default() -> Self {
-        let path = exe_dir().join(".env");
-        Self::from_file(&path)
+        Self {
+            file: load_env_files(),
+            env: None,
+        }
     }
     pub fn from_file(path: &Path) -> Self {
         let text = fs::read_to_string(path).unwrap_or_default();
@@ -183,6 +184,38 @@ pub fn expand_with(s: &str, var: impl Fn(&str) -> Option<String>, home: PathBuf)
     }
     out.push_str(rest);
     out
+}
+
+/// `.env` beside the executable, then the one in the app data dir. The second
+/// wins: an update replaces the program folder, the data dir survives it.
+pub fn load_env_files() -> HashMap<String, String> {
+    merge_env_files(&[exe_dir(), app_data_dir(&Config::default())])
+}
+
+fn merge_env_files(dirs: &[PathBuf]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for d in dirs {
+        out.extend(parse_env(
+            &fs::read_to_string(d.join(".env")).unwrap_or_default(),
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod env_files_tests {
+    use super::*;
+
+    #[test]
+    fn data_dir_env_wins_and_missing_files_are_empty() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dirs = [a.path().to_path_buf(), b.path().to_path_buf()];
+        assert!(merge_env_files(&dirs).is_empty());
+        fs::write(a.path().join(".env"), "K=exe\nONLY=1\n").unwrap();
+        fs::write(b.path().join(".env"), "K=data\n").unwrap();
+        let m = merge_env_files(&dirs);
+        assert_eq!((m["K"].as_str(), m["ONLY"].as_str()), ("data", "1"));
+    }
 }
 
 /// Process-wide config, loaded once.

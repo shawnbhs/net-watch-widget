@@ -24,7 +24,8 @@ serde_json.workspace = true
 ring.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { workspace = true, features = ["sync-secret-service", "crypto-rust"] }
+# Not `keyring`: its crypto feature keeps the vulnerable zbus 4 in Cargo.lock.
+dbus-secret-service.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { workspace = true, features = ["apple-native"] }

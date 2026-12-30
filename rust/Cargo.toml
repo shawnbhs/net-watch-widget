@@ -101,6 +101,7 @@ objc2-app-kit = "0.3.2"
 objc2-core-graphics = "0.3.2"
 objc2-core-foundation = "0.3.2"
 keyring = "3.6.3"
+dbus-secret-service = { version = "4.2.1", features = ["crypto-rust"] }
 netdev = "0.48.1"
 notify-rust = "4.19.0"
 roxmltree = "0.21.3"

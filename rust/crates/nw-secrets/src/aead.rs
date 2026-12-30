@@ -1,6 +1,6 @@
 //! Linux/macOS at-rest key handling + ChaCha20-Poly1305 sealing (task A5).
 //!
-//! The 256-bit key lives in the OS keystore (`keyring`: Secret Service / Keychain, service
+//! The 256-bit key lives in the OS keystore (Secret Service / Keychain, service
 //! `net-watch-rs`, user `vault-key`). With no keystore (headless Linux) it falls back to a 0600
 //! key file in the app data dir and logs a one-time warning. The key is never logged.
 
@@ -223,10 +223,54 @@ pub fn resolve_key(ks: &dyn KeyStore, keyfile_path: &Path) -> Option<VaultKey> {
     }
 }
 
-/// Real keystore through `keyring` (Linux Secret Service, macOS Keychain).
+/// Real keystore (Linux Secret Service, macOS Keychain).
 pub struct KeyringStore;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// What `keyring` 3 searched for up to 0.2.8. Changing any of it loses the
+/// vault key of existing users.
+#[cfg(target_os = "linux")]
+const ENTRY: [(&str, &str); 3] = [
+    ("target", "default"),
+    ("service", crate::KEYRING_SERVICE),
+    ("username", crate::KEYRING_USER),
+];
+
+#[cfg(target_os = "linux")]
+fn secret_service() -> Result<dbus_secret_service::SecretService, String> {
+    use dbus_secret_service::{EncryptionType, SecretService};
+    SecretService::connect(EncryptionType::Dh).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+impl KeyStore for KeyringStore {
+    fn load(&self) -> Result<Option<Vec<u8>>, String> {
+        let ss = secret_service()?;
+        let found = ss.search_items(ENTRY.into()).map_err(|e| e.to_string())?;
+        let mut items = found.unlocked.iter().chain(&found.locked);
+        let Some(item) = items.next() else {
+            return Ok(None);
+        };
+        if items.next().is_some() {
+            return Err("more than one vault key".into());
+        }
+        if item.is_locked().map_err(|e| e.to_string())? {
+            item.unlock().map_err(|e| e.to_string())?;
+        }
+        item.get_secret().map(Some).map_err(|e| e.to_string())
+    }
+    fn store(&self, key: &[u8]) -> Result<(), String> {
+        let ss = secret_service()?;
+        let c = ss.get_default_collection().map_err(|e| e.to_string())?;
+        if c.is_locked().map_err(|e| e.to_string())? {
+            c.unlock().map_err(|e| e.to_string())?;
+        }
+        c.create_item("Net Watch vault key", ENTRY.into(), key, true, "text/plain")
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
 impl KeyStore for KeyringStore {
     fn load(&self) -> Result<Option<Vec<u8>>, String> {
         let e = keyring::Entry::new(crate::KEYRING_SERVICE, crate::KEYRING_USER)

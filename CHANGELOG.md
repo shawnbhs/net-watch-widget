@@ -14,6 +14,8 @@
   For the other hosts, a check from the same local address must prove it.
 - A slow AI request is no longer cut by a routine check of the same route.
 - Network cut: a restore that failed is reported, not shown as up.
+- Linux: the D-Bus library with known security flaws is gone. The saved vault key
+  is found as before.
 - A sign-in started by the widget stops when the VPN drops.
 
 Known limits: `Previous` on a Linux system that uses systemd-resolved with a

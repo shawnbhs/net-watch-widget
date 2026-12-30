@@ -104,9 +104,13 @@ impl LoginApi for FakeApi {
     }
 }
 
+type Geo = Result<(bool, String, String), String>;
+
 struct FakeHost {
     events: Mutex<Vec<AccountsEvent>>,
-    geo: Mutex<Result<(bool, String, String), String>>,
+    geo: Mutex<Geo>,
+    /// Scripted rechecks, consumed front first; empty = `geo`.
+    rechecks: Mutex<Vec<Geo>>,
     vault_ready: bool,
     latch: Option<String>,
     accounts: Mutex<Vec<Value>>,
@@ -122,6 +126,7 @@ impl Default for FakeHost {
         Self {
             events: Mutex::new(vec![]),
             geo: Mutex::new(Ok((true, "DE".into(), String::new()))),
+            rechecks: Mutex::new(vec![]),
             vault_ready: true,
             latch: None,
             accounts: Mutex::new(vec![]),
@@ -179,6 +184,14 @@ impl LoginHost for FakeHost {
     }
     fn geo_verdict(&self) -> Result<(bool, String, String), String> {
         self.geo.lock().clone()
+    }
+    fn geo_recheck(&self) -> Result<(bool, String, String), String> {
+        let mut r = self.rechecks.lock();
+        if r.is_empty() {
+            self.geo_verdict()
+        } else {
+            r.remove(0)
+        }
     }
     fn provider_login_error(&self, _: &str) -> Result<String, String> {
         Ok(self.prov_err.clone())
@@ -690,4 +703,30 @@ fn losing_the_vpn_stops_a_running_sign_in() {
         assert_eq!(host.attempts.load(Ordering::SeqCst), 0);
         assert!(!o.busy());
     }
+}
+
+/// One unclear check at a time is a slow network, not a lost VPN.
+#[test]
+fn a_single_unclear_check_keeps_the_sign_in_alive() {
+    let host = FakeHost::default();
+    for _ in 0..20 {
+        host.rechecks.lock().extend([
+            Ok((false, "?".into(), "geo check failed".into())),
+            Ok((true, "DE".into(), String::new())),
+            Err("OSError".into()),
+            Ok((true, "DE".into(), String::new())),
+        ]);
+    }
+    let (o, api, host) = orch(FakeApi::new(Wait::Timeout), host);
+    drop(o);
+    let ticking = Arc::new(TickingApi(api.clone(), Arc::new(Clock::default())));
+    let o = Arc::new(LoginOrchestrator::new(
+        ticking.clone(),
+        host.clone(),
+        ticking.1.clone(),
+    ));
+    o.isolated_login("codex", "", None);
+    assert_eq!(host.errs(), vec!["login timed out".to_string()]);
+    assert_eq!(api.killed.load(Ordering::SeqCst), 0);
+    assert!(host.rechecks.lock().len() < 40, "the route was rechecked");
 }

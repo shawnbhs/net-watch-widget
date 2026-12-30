@@ -149,6 +149,7 @@ bars for the AIs you have chosen, the same choice as the mini bar.
 | Hardware | CPU, RAM, GPU |
 | Timezone | system timezone against the timezone of your exit IP |
 | AI usage | every AI account you have added, with quota percentages and reset countdowns — see [Multiple AI accounts](#multiple-ai-accounts) |
+| DNS | Change the system DNS in one click, go back to the previous one, test speed, find why a site does not open |
 | Quick checks | ASN, ISP, proxy/VPN and datacenter detection, hostname, DNS, a connection score |
 | Pets | the roster and settings for the optional pets |
 
@@ -927,7 +928,8 @@ Each crate's `//!` doc in `src/lib.rs` states its purpose.
 - **Iranian IP means no vendor requests.** The AI geo gate (`nw-geo`) fails
   closed: if the exit IP is in an Iranian range or cannot be verified, no AI
   vendor request is sent (the UI shows `VPN required`). Connect your VPN and
-  press Refresh.
+  press Refresh. Changing the DNS closes the gate until the route is checked
+  again, and AI host names are never looked up with the system DNS.
 - **No secrets in this repo.** `.env` is git-ignored, and the widget has no API key of its own.
 - **Secrets at rest** are sealed (`nw-secrets`): Windows DPAPI, or a key held in the macOS Keychain / Linux Secret Service.
 - **Update checks** read the GitHub Releases feed only.
@@ -937,7 +939,8 @@ Each crate's `//!` doc in `src/lib.rs` states its purpose.
 - **Outbound requests**, in full: `myip.wtf` and `ipwho.is` (public IP),
   `ip-api.com` and `ipinfo.io` (ISP/ASN enrichment), `api.runflare.com`
   (second-opinion IP), `cloudflare.com/cdn-cgi/trace` (independent country
-  check), and the two AI usage endpoints when a CLI is logged in.
+  check), `1.1.1.1` / `1.0.0.1` (address lookup for the AI hosts), and the AI
+  usage endpoints when a CLI is logged in.
 - Two enrichment endpoints are plain HTTP because their free tier offers no
   HTTPS. They receive only a public IP address — never a credential — and
   their answers feed display fields only.

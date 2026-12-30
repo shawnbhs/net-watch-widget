@@ -673,7 +673,11 @@ fn tick_second_forced_geo_check_discards_readings() {
     h.add("claude", "c", claude_cred(T0 + 7200.0, "SECRET-R1"), None);
     h.http
         .route(nw_providers::CLAUDE_USAGE, vec![claude_usage(1, 2)]);
-    h.trace.queue.lock().push_back(Some("DE".into()));
+    // One good verdict = the named trace plus the by-address one.
+    h.trace
+        .queue
+        .lock()
+        .extend([Some("DE".into()), Some("DE".into())]);
     *h.trace.default.lock() = None;
     assert_eq!(h.ai.tick(0.0, false).0, Some(90.0));
     let ms = h.msgs();

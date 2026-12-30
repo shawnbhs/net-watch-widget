@@ -41,6 +41,26 @@ pub const AI_VERBS: [&str; 9] = [
 /// main.js:1407-1421 `RENDERER_COMMANDS` keys (refusal is silent).
 pub const RENDERER_VERBS: [&str; 4] = ["refresh", "checks", "net_toggle", "copy"];
 
+/// DNS tools (nw-engine-dns). A refusal is silent, like `RENDERER_VERBS`.
+pub const DNS_VERBS: [&str; 13] = [
+    "dns_refresh",
+    "dns_apply",
+    "dns_auto",
+    "dns_previous",
+    "dns_add",
+    "dns_remove",
+    "dns_bench",
+    "dns_site",
+    "dns_diagnose",
+    "dns_rule_add",
+    "dns_rule_remove",
+    "dns_profile_set",
+    "dns_encrypt",
+];
+
+/// Longest DNS name.
+const MAX_HOST: usize = 253;
+
 /// Verbs the sidecar understands that the UI must NOT be able to reach
 /// (main.js:1398-1405). Listed for tests; never consulted to allow anything.
 pub const NOT_FORWARDED: [&str; 6] = [
@@ -198,6 +218,47 @@ fn build_renderer(name: &str, c: &Map<String, Value>) -> Option<Map<String, Valu
     Some(out)
 }
 
+/// One DNS builder. The engine validates again (known id, real address).
+fn build_dns(name: &str, c: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let mut out = Map::new();
+    let mut key = |k: &str, max: usize| -> Option<()> {
+        out.insert(k.into(), safe_key(field(c, k), max)?.into());
+        Some(())
+    };
+    match name {
+        "dns_refresh" | "dns_auto" | "dns_previous" | "dns_bench" => {}
+        "dns_apply" | "dns_remove" => key("id", MAX_KEY)?,
+        "dns_site" => key("host", MAX_HOST)?,
+        "dns_rule_remove" => key("domain", MAX_HOST)?,
+        "dns_rule_add" => {
+            key("domain", MAX_HOST)?;
+            key("id", MAX_KEY)?;
+        }
+        "dns_diagnose" => {
+            if field(c, "host").is_some_and(|v| !v.is_null()) {
+                key("host", MAX_HOST)?;
+            }
+        }
+        // `null` forgets the saved profile.
+        "dns_profile_set" => match field(c, "id") {
+            Some(Value::Null) => {
+                out.insert("id".into(), Value::Null);
+            }
+            _ => key("id", MAX_KEY)?,
+        },
+        "dns_add" => {
+            for k in ["name", "servers"] {
+                out.insert(k.into(), safe_text(field(c, k), MAX_KEY)?.into());
+            }
+        }
+        "dns_encrypt" => {
+            out.insert("on".into(), field(c, "on")?.as_bool()?.into());
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
 /// main.js:1482-1536: decide what one `cmd` message does.
 pub fn dispatch(msg: &Value) -> CmdDecision {
     let obj = msg.as_object();
@@ -230,6 +291,8 @@ pub fn dispatch(msg: &Value) -> CmdDecision {
         build_ai(name, c)
     } else if RENDERER_VERBS.contains(&name) {
         build_renderer(name, c)
+    } else if DNS_VERBS.contains(&name) {
+        build_dns(name, c)
     } else {
         return CmdDecision::DropUnknown(Some(name.to_string()));
     };
@@ -248,6 +311,40 @@ pub fn dispatch(msg: &Value) -> CmdDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dns_commands_are_rebuilt_or_refused() {
+        let sent = |v: Value| match dispatch(&v) {
+            CmdDecision::Sidecar(v) => Some(v),
+            _ => None,
+        };
+        for ok in [
+            json!({"cmd": "dns_refresh"}),
+            json!({"cmd": "dns_apply", "id": "403"}),
+            json!({"cmd": "dns_add", "name": "My DNS", "servers": "9.9.9.9,1.1.1.1"}),
+            json!({"cmd": "dns_site", "host": "github.com"}),
+            json!({"cmd": "dns_diagnose"}),
+            json!({"cmd": "dns_diagnose", "host": "github.com"}),
+            json!({"cmd": "dns_rule_add", "domain": "openai.com", "id": "shecan"}),
+            json!({"cmd": "dns_profile_set", "id": null}),
+            json!({"cmd": "dns_encrypt", "on": true}),
+        ] {
+            assert_eq!(sent(ok.clone()), Some(ok.clone()), "{ok}");
+        }
+        let extra = json!({"cmd": "dns_auto", "x": "DO_NOT_FORWARD"});
+        assert_eq!(sent(extra), Some(json!({"cmd": "dns_auto"})));
+        for bad in [
+            json!({"cmd": "dns_apply"}),
+            json!({"cmd": "dns_apply", "id": "a; calc"}),
+            json!({"cmd": "dns_site", "host": "a.com'; calc"}),
+            json!({"cmd": "dns_rule_add", "domain": "a.com"}),
+            json!({"cmd": "dns_profile_set"}),
+            json!({"cmd": "dns_encrypt", "on": "yes"}),
+            json!({"cmd": "dns_add", "name": "x", "servers": ["1.1.1.1"]}),
+        ] {
+            assert_eq!(sent(bad.clone()), None, "{bad}");
+        }
+    }
 
     // ---- port of tests/k1_open_regression.mjs (6 assertions)
 

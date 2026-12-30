@@ -31,6 +31,7 @@ nw-screen-full.workspace = true
 nw-screen-ai.workspace = true
 nw-screen-accounts.workspace = true
 nw-screen-chrome.workspace = true
+nw-screen-dns.workspace = true
 nw-screen-pets.workspace = true
 serde_json.workspace = true
 serde.workspace = true

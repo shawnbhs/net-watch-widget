@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0
+
+- New DNS sheet: change the system DNS with one click, go back to the previous
+  DNS or to automatic, test speed, check a site and find why it does not open.
+- 11 DNS services built in: Shecan, Electro, Begzar, Radar, 403, Cloudflare,
+  Google, Quad9, AdGuard, OpenDNS and Control D. You can add your own.
+- Per-site DNS rules, a DNS per network, and encrypted DNS on Windows.
+- A DNS that does not answer is undone and your earlier DNS is put back.
+- AI requests: any DNS change closes the VPN gate until the route is checked
+  again. AI host names are not looked up with the system DNS, and hosts behind
+  Cloudflare must prove the country on the same connection before a token is sent.
+  For the other hosts, a check from the same local address must prove it.
+- A slow AI request is no longer cut by a routine check of the same route.
+- Network cut: a restore that failed is reported, not shown as up.
+- A sign-in started by the widget stops when the VPN drops.
+
+Known limits: `Previous` on a Linux system that uses systemd-resolved with a
+separate DHCP client may need a reconnect. Changing the DNS on macOS was only
+tested automatically, not by hand.
+
 ## 0.2.8
 
 - Windows: adding a Claude or Codex account works without a `.env`. The CLI is

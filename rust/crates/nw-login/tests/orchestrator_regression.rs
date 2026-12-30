@@ -663,3 +663,31 @@ fn r07_other_vault_error_is_final_and_named_by_type() {
     );
     assert_eq!(api.torn(), 1);
 }
+
+/// The VPN drops while the sign-in window is open: the program is killed.
+#[test]
+fn losing_the_vpn_stops_a_running_sign_in() {
+    for closed in [
+        Ok((false, "IR".to_string(), "ip in Iranian range".to_string())),
+        Ok((false, "?".to_string(), "geo check failed".to_string())),
+        Err("OSError".to_string()),
+    ] {
+        let (o, api, host) = orch(FakeApi::new(Wait::Timeout), FakeHost::default());
+        let o2 = o.clone();
+        let t = std::thread::spawn(move || o2.isolated_login("codex", "", None));
+        while !host.stages().contains(&"console".to_string()) {
+            std::thread::yield_now();
+        }
+        assert_eq!(api.killed.load(Ordering::SeqCst), 0);
+        *host.geo.lock() = closed;
+        t.join().unwrap();
+        assert_eq!(
+            host.errs(),
+            vec!["VPN required: the sign-in was stopped".to_string()]
+        );
+        assert_eq!(api.killed.load(Ordering::SeqCst), 1);
+        assert_eq!(api.torn(), 1);
+        assert_eq!(host.attempts.load(Ordering::SeqCst), 0);
+        assert!(!o.busy());
+    }
+}

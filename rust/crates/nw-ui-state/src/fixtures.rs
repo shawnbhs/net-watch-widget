@@ -293,6 +293,25 @@ pub fn all(now_ms: f64) -> Vec<(&'static str, UiState)> {
     pets.sheet = Sheet::Pets;
     out.push(("pets_settings", pets));
 
+    let mut dns = st(&b, now_ms);
+    dns.dns = serde_json::json!({
+        "t": "dns",
+        "current": {"id": "shecan", "name": "Shecan",
+                    "servers": ["178.22.122.100", "185.51.200.2"], "auto": false},
+        "previous": {"name": "Automatic", "servers": ["192.168.1.1"]},
+        "resolvers": [
+            {"id": "shecan", "name": "Shecan", "servers": ["178.22.122.100", "185.51.200.2"],
+             "kind": "unblock", "custom": false, "doh": true, "ms": 24, "loss": 0},
+            {"id": "cloudflare", "name": "Cloudflare", "servers": ["1.1.1.1", "1.0.0.1"],
+             "kind": "public", "custom": false, "doh": true, "ms": 112, "loss": 20},
+        ],
+        "rules": [], "network": {"key": "k", "name": "Wi-Fi", "profile": null},
+        "encrypt": false, "caps": {"doh": true, "rules": true, "note": null}, "vpn": false,
+    });
+    out.push(("dns_row", dns.clone()));
+    dns.sheet = Sheet::Dns;
+    out.push(("dns_sheet", dns));
+
     let mut upd = st(&b, now_ms);
     upd.update = Some(nw_updater::View {
         state: nw_updater::UpdaterState::Available {

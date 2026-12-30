@@ -1376,6 +1376,13 @@ impl LoginHost for LoginBridge {
             .geo
             .verdict(s.ip.as_deref(), Some(s.code.as_str()), true))
     }
+    fn geo_recheck(&self) -> Result<(bool, String, String), String> {
+        let s = self.shared.snap();
+        Ok(self
+            .shared
+            .geo
+            .verdict(s.ip.as_deref(), Some(s.code.as_str()), false))
+    }
     fn provider_login_error(&self, pid: &str) -> Result<String, String> {
         Ok(self.core.provider_login_error(pid).unwrap_or_default())
     }

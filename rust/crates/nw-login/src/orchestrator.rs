@@ -123,6 +123,10 @@ pub trait LoginHost: Send + Sync {
     /// `core.geo_verdict(ip, code, force=True)` → (ok, cc, why); Err = the
     /// exception TYPE name.
     fn geo_verdict(&self) -> Result<(bool, String, String), String>;
+    /// The same while a sign-in runs; may answer from a recent check.
+    fn geo_recheck(&self) -> Result<(bool, String, String), String> {
+        self.geo_verdict()
+    }
     /// `core.ai_provider_login_error(pid)` — non-empty = refuse.
     fn provider_login_error(&self, pid: &str) -> Result<String, String>;
     fn get_account(&self, id: &str) -> Result<Option<Value>, String>;
@@ -525,6 +529,7 @@ impl<A: LoginApi> LoginOrchestrator<A> {
         let t = &self.ticker;
         let deadline = t.now() + self.login_wait.max(LOGIN_WAIT_FLOOR);
         let abort = || cancel.load(Ordering::SeqCst);
+        let mut unsure = 0;
         while t.now() < deadline && !abort() {
             let slice = LOGIN_SLICE.min((deadline - t.now()).max(1.0));
             match self.api.wait(&h, slice, &abort) {
@@ -539,6 +544,18 @@ impl<A: LoginApi> LoginOrchestrator<A> {
                     }
                     reason = "login timed out".into();
                 }
+            }
+            // The sign-in program has its own network access, so it must not
+            // outlive the VPN. One unclear check may be a hiccup, two are not.
+            unsure = match host.geo_recheck() {
+                Ok((true, _, _)) => 0,
+                Ok((_, cc, _)) if cc == "IR" => 2,
+                _ => unsure + 1,
+            };
+            if unsure >= 2 {
+                self.api.kill(&h);
+                host.emit(AccountsEvent::err("VPN required: the sign-in was stopped"));
+                return;
             }
         }
         if abort() {

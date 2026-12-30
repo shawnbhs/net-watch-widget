@@ -42,10 +42,14 @@ members = [
   "crates/nw-shimeji-expr",
   "crates/nw-petmaker",
   "crates/nw-migrate",
+  "crates/nw-dns",
+  "crates/nw-dnsctl",
+  "crates/nw-engine-dns",
+  "crates/nw-screen-dns",
 ]
 
 [workspace.package]
-version = "0.2.8"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -156,6 +160,11 @@ nw-shimeji = { path = "crates/nw-shimeji" }
 nw-shimeji-expr = { path = "crates/nw-shimeji-expr" }
 nw-petmaker = { path = "crates/nw-petmaker" }
 nw-migrate = { path = "crates/nw-migrate" }
+nw-dns = { path = "crates/nw-dns" }
+nw-dnsctl = { path = "crates/nw-dnsctl" }
+nw-engine-dns = { path = "crates/nw-engine-dns" }
+nw-screen-dns = { path = "crates/nw-screen-dns" }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

@@ -140,6 +140,8 @@ pub enum Sheet {
     Pets,
     /// Update prompt (U12).
     Update,
+    /// DNS tools.
+    Dns,
 }
 
 // ---------------------------------------------------------------- state
@@ -149,6 +151,8 @@ pub enum Sheet {
 pub struct UiState {
     /// Reduced engine messages (`useSidecar` EMPTY + reduce).
     pub sc: SidecarState,
+    /// Last `dns` message (nw-engine-dns), `Null` until the first one.
+    pub dns: Value,
     /// AI command/notice state machine (`useAiCommands`).
     pub cmds: Commands,
     pub mode: Mode,
@@ -191,6 +195,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             sc: SidecarState::default(),
+            dns: Value::Null,
             cmds: Commands::default(),
             mode: Mode::Full,
             compact: false,
@@ -224,6 +229,10 @@ impl UiState {
     pub fn apply(&mut self, msg: &Value, now_ms: f64) {
         if msg.get("t").and_then(Value::as_str) == Some("fast") {
             self.merge_fast(msg);
+            return;
+        }
+        if msg.get("t").and_then(Value::as_str) == Some("dns") {
+            self.dns = msg.clone();
             return;
         }
         reduce_in_place(&mut self.sc, msg);

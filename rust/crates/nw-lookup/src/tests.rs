@@ -395,6 +395,7 @@ fn change_detection_history_and_failures() {
     assert!(!c.net.changed && c.run_checks.is_none() && !c.geo_invalidate);
     assert_eq!(c.egress.0, "Error"); // authority still revoked by the shell
     assert_eq!(st.ip.as_deref(), Some("1.1.1.1"));
+    assert_eq!(st.code, "DE");
     assert_eq!(st.checks_target().as_deref(), Some("1.1.1.1"));
 
     let c = st.apply(look("2.2.2.2", "Error"), &Geo, "h1", "h2", NOW);
@@ -588,4 +589,34 @@ Connection: close
     let h = UreqHttp::new();
     assert_eq!(h.get_text(&format!("http://127.0.0.1:{port}/"), 5), None);
     t.join().unwrap();
+}
+
+/// A kept-alive connection would keep describing the DNS from before a change.
+#[test]
+fn fresh_client_opens_a_new_connection_each_time() {
+    use std::io::{Read as _, Write as _};
+    let connections = |client: UreqHttp| {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            for conn in server.incoming() {
+                let mut conn = conn.unwrap();
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let mut buf = [0; 2048];
+                    while conn.read(&mut buf).is_ok_and(|n| n > 0) {
+                        let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                    }
+                });
+            }
+        });
+        for _ in 0..2 {
+            assert_eq!(client.get_text(&url, 5).as_deref(), Some("ok"));
+        }
+        count.load(std::sync::atomic::Ordering::SeqCst)
+    };
+    assert_eq!(connections(UreqHttp::new()), 1);
+    assert_eq!(connections(UreqHttp::fresh()), 2);
 }

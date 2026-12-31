@@ -153,23 +153,25 @@ pub fn parse_mac_services(all: &str, ports: &str, skip: &[String]) -> Vec<Servic
 }
 
 /// POSIX single-quote a word.
-fn sh_quote(s: &str) -> String {
+pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Run every command, even after one fails; the status says if any did.
+fn run_all(commands: impl Iterator<Item = String>) -> String {
+    let body: String = commands.map(|c| format!("{c} || r=1; ")).collect();
+    format!("r=0; {body}exit $r")
 }
 
 /// `networksetup` command line that turns `names` on/off (one shell string).
 pub fn mac_shell(names: &[String], on: bool) -> String {
-    names
-        .iter()
-        .map(|n| {
-            format!(
-                "{NETWORKSETUP} -setnetworkserviceenabled {} {}",
-                sh_quote(n),
-                if on { "on" } else { "off" }
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
+    run_all(names.iter().map(|n| {
+        format!(
+            "{NETWORKSETUP} -setnetworkserviceenabled {} {}",
+            sh_quote(n),
+            if on { "on" } else { "off" }
+        )
+    }))
 }
 
 /// AppleScript that runs `shell` once with the admin prompt.
@@ -180,12 +182,8 @@ pub fn osascript_source(shell: &str) -> String {
 
 /// `ip link set DEV down|up` for each name (names must pass [`valid_ifname`]).
 pub fn ip_link_script(names: &[String], up: bool) -> String {
-    names
-        .iter()
-        .filter(|n| valid_ifname(n))
-        .map(|n| format!("ip link set {n} {}", if up { "up" } else { "down" }))
-        .collect::<Vec<_>>()
-        .join("; ")
+    let names = names.iter().filter(|n| valid_ifname(n));
+    run_all(names.map(|n| format!("ip link set {n} {}", if up { "up" } else { "down" })))
 }
 
 fn s(v: &[&str]) -> Vec<String> {
@@ -294,6 +292,8 @@ impl<R: CmdRunner> UnixNetCut<R> {
         let had_nm = names.iter().any(|n| n == NMCLI_MARKER);
         names.retain(|n| n != NMCLI_MARKER && valid_ifname(n));
         let nics = physical_nics(&self.sys_net, &self.skip);
+        // an adapter that was unplugged since would fail the whole step
+        names.retain(|n| nics.iter().any(|x| x.0 == *n));
         for (n, up) in &nics {
             if !up && !names.contains(n) {
                 names.push(n.clone());
@@ -311,11 +311,10 @@ impl<R: CmdRunner> UnixNetCut<R> {
         // links: nmcli did not bring networking back, or plain `ip link` cut
         if !names.is_empty() && (!nm_off || self.nmcli_down()) {
             did = true;
-            if self
-                .elevated(self.elevated_argv(&ip_link_script(&names, true)))
-                .is_err()
-            {
-                return outcome(false, "needs admin");
+            match self.elevated(self.elevated_argv(&ip_link_script(&names, true))) {
+                Err(()) => return outcome(false, "needs admin"),
+                Ok(0) => {}
+                Ok(_) => return outcome(false, "restore failed"),
             }
         }
         if !did {
@@ -348,6 +347,8 @@ impl<R: CmdRunner> UnixNetCut<R> {
     fn restore_mac(&self) -> Outcome {
         let mut names = load_state(&self.state_file);
         let svcs = self.mac_services();
+        // a service that was removed since would fail the whole step
+        names.retain(|n| svcs.is_empty() || svcs.iter().any(|x| x.name == *n));
         for x in &svcs {
             if x.disabled && !names.contains(&x.name) {
                 names.push(x.name.clone());
@@ -361,10 +362,11 @@ impl<R: CmdRunner> UnixNetCut<R> {
         }
         match self.elevated(self.elevated_argv(&mac_shell(&names, true))) {
             Err(()) => outcome(false, "needs admin"),
-            Ok(_) => {
+            Ok(0) => {
                 save_state(&self.state_file, &[], nw_core::now_epoch());
                 outcome(true, "up")
             }
+            Ok(_) => outcome(false, "restore failed"),
         }
     }
 }

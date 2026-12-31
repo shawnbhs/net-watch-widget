@@ -24,6 +24,7 @@ struct State {
     last_ip: &'static str,
     net_up: bool,
     accounts: Vec<Value>,
+    dns: Value,
     hist: [Vec<f64>; 3],
     /// Delayed replies: (due, message).
     later: Vec<(Instant, Msg)>,
@@ -46,6 +47,7 @@ pub fn spawn(bus: EngineSide, shared: Arc<Shared>) -> (Arc<FakeEngine>, JoinHand
             last_ip: "",
             net_up: true,
             accounts,
+            dns: dns_start(),
             hist: Default::default(),
             later: Vec::new(),
         }),
@@ -58,6 +60,8 @@ pub fn spawn(bus: EngineSide, shared: Arc<Shared>) -> (Arc<FakeEngine>, JoinHand
                 e.bus.send(m);
             }
         }
+        let dns = e.st.lock().dns.clone();
+        e.bus.send(dns);
         e.reading();
         let mut next = Instant::now() + TICK;
         while !shared.stop.wait(0.1) {
@@ -157,6 +161,59 @@ impl FakeEngine {
     }
 }
 
+/// First `dns` message: automatic DNS and the real preset list.
+fn dns_start() -> Value {
+    let rows: Vec<Value> = nw_dns::presets()
+        .iter()
+        .map(|r| {
+            json!({"id": r.id, "name": r.name, "servers": r.servers, "kind": r.kind,
+                   "custom": false, "doh": r.doh.is_some(), "ms": null, "loss": null})
+        })
+        .collect();
+    json!({
+        "t": "dns",
+        "current": {"id": "auto", "name": "Automatic", "servers": ["192.168.1.1"], "auto": true},
+        "previous": null, "resolvers": rows, "busy": null, "notice": null, "site": null,
+        "diagnosis": null, "rules": [],
+        "network": {"key": "fake", "name": "Wi-Fi", "profile": null}, "suggest": null,
+        "encrypt": false, "caps": {"doh": true, "rules": true, "note": null}, "vpn": false,
+    })
+}
+
+/// The state after one DNS command. Covers what a screenshot run needs.
+fn dns_after(m: &mut Value, c: &Value) {
+    let rows = m["resolvers"].as_array().cloned().unwrap_or_default();
+    match s(c, "cmd") {
+        "dns_apply" => {
+            if let Some(r) = rows.iter().find(|r| r["id"] == c["id"]) {
+                m["previous"] = m["current"].take();
+                m["current"] = json!({"id": r["id"], "name": r["name"],
+                                      "servers": r["servers"], "auto": false});
+                m["notice"] = json!({"kind": "ok", "text": "DNS changed"});
+            }
+        }
+        "dns_auto" => {
+            m["previous"] = m["current"].take();
+            m["current"] = dns_start()["current"].take();
+            m["notice"] = json!({"kind": "ok", "text": "DNS is automatic again"});
+        }
+        "dns_bench" => {
+            for i in 0..rows.len() {
+                m["resolvers"][i]["ms"] = json!(18 + 23 * i);
+                m["resolvers"][i]["loss"] = json!(0);
+            }
+        }
+        "dns_site" => {
+            let rows: Vec<Value> = rows
+                .iter()
+                .map(|r| json!({"id": r["id"], "verdict": "opens", "ms": 210, "http": 200}))
+                .collect();
+            m["site"] = json!({"host": c["host"], "rows": rows, "done": true});
+        }
+        _ => {}
+    }
+}
+
 fn s<'a>(c: &'a Value, k: &str) -> &'a str {
     c.get(k).and_then(Value::as_str).unwrap_or("")
 }
@@ -182,6 +239,22 @@ impl CmdHandler for FakeEngine {
                 self.after(1.0, fx::netstate(up, false));
             }
             "copy" | "open" => {}
+            v if v.starts_with("dns_") => {
+                let done = {
+                    let mut st = self.st.lock();
+                    let mut busy = st.dns.clone();
+                    busy["busy"] = match v {
+                        "dns_apply" | "dns_auto" => json!("apply"),
+                        "dns_bench" => json!("bench"),
+                        "dns_site" => json!("site"),
+                        _ => Value::Null,
+                    };
+                    self.bus.send(busy);
+                    dns_after(&mut st.dns, c);
+                    st.dns.clone()
+                };
+                self.after(1.0, done);
+            }
             "ai_refresh" => {
                 self.bus.send(fx::ai_polling());
                 let mut r = fx::ai_reading();

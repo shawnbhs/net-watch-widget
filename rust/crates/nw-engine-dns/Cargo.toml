@@ -1,0 +1,21 @@
+[package]
+name = "nw-engine-dns"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nw-core.workspace = true
+nw-bus.workspace = true
+nw-dns.workspace = true
+nw-dnsctl.workspace = true
+nw-netprobe.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+nw-geo.workspace = true
+tempfile.workspace = true

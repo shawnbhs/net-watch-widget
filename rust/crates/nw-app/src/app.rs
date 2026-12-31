@@ -16,6 +16,7 @@ use gpui::{
 use nw_host::{Host, HostOptions};
 use nw_pets_engine::PaneRect;
 use nw_screen_accounts::AccountsUi;
+use nw_screen_dns::{DnsUi, dns_screen, dns_summary};
 use nw_screen_pets::PetsRuntime;
 use nw_shelllogic::fsgate::{FgReport, Gate, GateAction, step_gate};
 use nw_shelllogic::geometry::{Display, Pos, Rect};
@@ -106,6 +107,7 @@ pub struct AppView {
     overlay: Overlay,
     tip: crate::tip::TipWindow,
     accounts: Option<AccountsUi>,
+    dns: Option<DnsUi>,
     updater: Option<nw_updater::UpdaterHandle>,
     /// Last version announced with an OS notification (once per version).
     announced: Option<String>,
@@ -223,6 +225,7 @@ impl AppView {
             st,
             host,
             accounts: None,
+            dns: None,
             updater: None,
             announced: None,
             data_dir,
@@ -765,6 +768,16 @@ impl AppView {
 
     fn body(&mut self, cxs: &Cx, window: &mut Window, app: &mut App) -> Vec<AnyElement> {
         let s = self.st.clone();
+        if s.sheet == Sheet::Dns && s.mode != Mode::Mini {
+            let ui = self
+                .dns
+                .get_or_insert_with(|| DnsUi::new(window, app, cxs.dispatch.clone()));
+            return vec![
+                nw_screen_compact::title_card(&s, cxs, window, app),
+                dns_screen(&s, ui, cxs, window, app),
+                nw_screen_chrome::footer(&s, cxs, window, app),
+            ];
+        }
         let picker =
             (s.sheet == Sheet::Picker).then(|| nw_screen_ai::picker_sheet(&s, cxs, window, app));
         match s.mode {
@@ -773,6 +786,7 @@ impl AppView {
                 let mut v = vec![
                     nw_screen_compact::title_card(&s, cxs, window, app),
                     nw_screen_compact::compact_with(&s, picker, cxs, window, app),
+                    dns_summary(&s, cxs, window, app),
                 ];
                 // The update card shows in compact too, so nobody misses it.
                 if nw_screen_chrome::update_card(&s).is_some() {
@@ -793,6 +807,7 @@ impl AppView {
                 let mut v = vec![
                     nw_screen_compact::title_card(&s, cxs, window, app),
                     nw_screen_full::net_cards(&s, cxs, window, app),
+                    dns_summary(&s, cxs, window, app),
                     nw_screen_full::checks_card(&s, cxs, window, app),
                     nw_screen_ai::ai_card(&s, accounts, cxs, window, app),
                     nw_screen_pets::pets_card(&s, &self.pets.borrow(), cxs, window, app),

@@ -207,7 +207,8 @@ impl Inner {
     /// sidecar.py:166-237 `refresh_once`; the Python exception path is `Err`.
     fn cycle_once(self: &Arc<Self>, st: &mut NetState) -> Result<(), String> {
         let shared = &self.shared;
-        shared.geo.revoke_egress(); // :151
+        // Not revoked first (sidecar.py:151 did): that cut every request slower
+        // than one cycle. A new route, a failure or age still ends the evidence.
         let l = self.fx.gather(&self.host1, &self.host2)?;
         let cyc = st.apply(l, self.fx.geo(), &self.host1, &self.host2, self.fx.now());
 
@@ -321,9 +322,10 @@ impl Inner {
     /// Hold the watcher guard until stop; route/trace change wakes the 3 s cycle.
     fn watch_loop(self: &Arc<Self>) {
         let sh = self.shared.clone();
-        let _guard = self
-            .fx
-            .start_watchers(Arc::new(move || sh.refresh_now.set()));
+        let _guard = self.fx.start_watchers(Arc::new(move || {
+            sh.geo.revoke_egress();
+            sh.refresh_now.set();
+        }));
         while !self.shared.stop.is_set() {
             self.shared.stop.wait(0.5);
         }
@@ -634,7 +636,7 @@ impl Effects for RealFx {
 /// fetch over a no-proxy HTTPS client, nw-geo).
 pub fn real_shared() -> Arc<Shared> {
     Shared::new(Arc::new(nw_geo::GeoGate::new(
-        Box::new(TraceHttp(nw_lookup::UreqHttp::new())),
+        Box::new(TraceHttp(nw_lookup::UreqHttp::fresh())),
         Box::new(nw_core::SystemClock),
     )))
 }

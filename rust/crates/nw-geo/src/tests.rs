@@ -56,8 +56,17 @@ impl FakeFetch {
 }
 impl TraceFetch for FakeFetch {
     fn fetch(&self, url: &str, timeout_s: u64) -> Option<String> {
+        let bodies = self.bodies.lock().unwrap();
+        // An honest network: by-address traces agree with the named ones
+        // (not recorded) unless a test sets them.
+        if DIRECT_TRACE_URLS.contains(&url) && !bodies.contains_key(url) {
+            return TRACE_URLS
+                .iter()
+                .filter_map(|u| bodies.get(*u).cloned().flatten())
+                .find(|b| trace_cc(b).is_some());
+        }
         self.calls.lock().unwrap().push((url.into(), timeout_s));
-        self.bodies.lock().unwrap().get(url).cloned().flatten()
+        bodies.get(url).cloned().flatten()
     }
 }
 
@@ -585,8 +594,11 @@ fn egress_revoke_and_publish_generation() {
     let after = g.egress_verdict();
     assert!(after.ok);
     assert!(after.generation.unwrap() > revoked.generation.unwrap());
-    // Observation 6 s old (> REFRESH+2) denies.
-    c.add(6.0);
+    // The same route seen again is the same observation.
+    g.set_egress("203.0.113.5", "DE");
+    assert_eq!(g.egress_verdict().generation, after.generation);
+    // Too old an observation denies.
+    c.add(EGRESS_MAX_AGE + 1.0);
     assert!(!g.egress_verdict().ok);
 }
 
@@ -612,7 +624,7 @@ fn egress_freshness_windows() {
     let (g, _f, c) = gate(Some("DE"), 1000.0);
     assert!(v(&g, Some("203.0.113.5"), Some("DE"), true).0);
     g.set_egress("203.0.113.5", "DE");
-    c.add(EGRESS_MAX_AGE); // exactly 5 s: still fresh (inclusive)
+    c.add(EGRESS_MAX_AGE); // still fresh (inclusive)
     assert!(g.egress_verdict().ok);
     c.add(0.001);
     assert!(!g.egress_verdict().ok);
@@ -713,7 +725,89 @@ fn gate_is_shareable_across_threads() {
     for h in hs {
         assert!(h.join().unwrap());
     }
-    assert_eq!(g.egress_verdict().generation, Some(8));
+    // 4 revokes, and 1 to 4 new observations.
+    assert!((5..=8).contains(&g.egress_verdict().generation.unwrap()));
+}
+
+/// An unblocking DNS proxies the named trace, so it says DE while the real
+/// route is in Iran, elsewhere or unreachable: never allowed.
+#[test]
+fn proxied_names_cannot_fool_the_gate() {
+    let rows = [
+        (Some("IR"), "IR", "direct route is in Iran"),
+        (Some("NL"), "NL", "direct route mismatch DE/NL"),
+        (
+            Some(""),
+            "?",
+            "1.1.1.1 is unreachable, so the route cannot be checked",
+        ),
+        (
+            None,
+            "?",
+            "1.1.1.1 is unreachable, so the route cannot be checked",
+        ),
+    ];
+    for (direct, cc, why) in rows {
+        let (g, f, _c) = gate(Some("DE"), 1000.0);
+        for u in DIRECT_TRACE_URLS {
+            f.set(u, direct.map(trace).as_deref());
+        }
+        assert_eq!(
+            v(&g, Some("203.0.113.5"), Some("DE"), true),
+            (false, cc.to_string(), why.to_string())
+        );
+        g.set_egress("203.0.113.5", "DE");
+        assert!(!g.egress_verdict().ok);
+    }
+    // The second address is enough when the first is blocked.
+    let (g, f, _c) = gate(Some("DE"), 1000.0);
+    f.set(DIRECT_TRACE_URLS[0], None);
+    f.set(DIRECT_TRACE_URLS[1], Some(&trace("DE")));
+    assert!(v(&g, Some("203.0.113.5"), Some("DE"), true).0);
+}
+
+#[test]
+fn trace_watch_sees_iran_behind_proxied_names() {
+    let f = FakeFetch::both(Some(&trace("DE")));
+    f.set(DIRECT_TRACE_URLS[0], Some(&trace("IR")));
+    let mut last = Some("DE".to_string());
+    assert_eq!(
+        trace_watch_step(&f, &DIRECT_TRACE_URLS, &mut last),
+        Some("IR".into())
+    );
+}
+
+/// Either route turning to Iran revokes, whatever the other one says.
+#[test]
+fn both_routes_are_watched() {
+    for (named, direct) in [("IR", "DE"), ("DE", "IR")] {
+        let (g, _gf, _c) = gate(Some("DE"), 100.0);
+        let g = Arc::new(g);
+        g.set_egress("1.2.3.4", "DE");
+        let gen0 = g.egress_verdict().generation;
+        let f = FakeFetch::both(Some(&trace(named)));
+        for u in DIRECT_TRACE_URLS {
+            f.set(u, Some(&trace(direct)));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s = stop.clone();
+        let h = spawn_trace_watch(
+            g.clone(),
+            Box::new(f),
+            Arc::new(move || s.load(Ordering::SeqCst)),
+            Arc::new(move |cc| {
+                let _ = tx.lock().unwrap().send(cc.to_string());
+            }),
+        )
+        .unwrap();
+        let seen = rx.recv_timeout(Duration::from_secs(5));
+        stop.store(true, Ordering::SeqCst);
+        h.join().unwrap();
+        assert_eq!(seen.as_deref(), Ok("IR"), "{named}/{direct}");
+        assert_ne!(g.egress_verdict().generation, gen0);
+    }
 }
 
 // ---------------------------------------------------------- trace watch
@@ -721,7 +815,7 @@ fn gate_is_shareable_across_threads() {
 fn step(f: &FakeFetch, loc: Option<&str>, last: &mut Option<String>) -> Option<String> {
     f.set(TRACE_URLS[0], loc.map(trace).as_deref());
     f.set(TRACE_URLS[1], None);
-    trace_watch_step(f, last)
+    trace_watch_step(f, &TRACE_URLS, last)
 }
 
 #[test]
@@ -746,7 +840,10 @@ fn trace_watch_falls_back_to_second_url() {
     f.set(TRACE_URLS[0], None);
     f.set(TRACE_URLS[1], Some(&trace("NL")));
     let mut last = Some("DE".to_string());
-    assert_eq!(trace_watch_step(&f, &mut last), Some("NL".into()));
+    assert_eq!(
+        trace_watch_step(&f, &TRACE_URLS, &mut last),
+        Some("NL".into())
+    );
 }
 
 #[test]
@@ -755,6 +852,7 @@ fn spawn_trace_watch_revokes_before_notify() {
     let (g, _gf, _c) = gate(Some("DE"), 100.0);
     let g = Arc::new(g);
     g.set_egress("1.2.3.4", "DE");
+    assert!(v(&g, Some("1.2.3.4"), Some("DE"), true).0);
     let gen0 = g.egress_verdict().generation;
     let f = FakeFetch::both(Some(&trace("IR")));
     let stop = Arc::new(AtomicBool::new(false));
@@ -775,5 +873,38 @@ fn spawn_trace_watch_revokes_before_notify() {
     )
     .unwrap();
     h.join().unwrap();
-    assert_eq!(*seen.lock().unwrap(), vec![("IR".to_string(), true)]);
+    // One report per watcher that ran before the stop.
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|r| *r == ("IR".to_string(), true)));
+    // Seeing the old address again must not reopen the gate.
+    g.set_egress("1.2.3.4", "DE");
+    assert!(!g.egress_verdict().ok);
+}
+
+/// A check that was running while the network changed must not grant anything.
+#[test]
+fn a_check_overtaken_by_a_change_grants_nothing() {
+    struct Slow(Arc<std::sync::OnceLock<Arc<GeoGate>>>);
+    impl TraceFetch for Slow {
+        fn fetch(&self, _: &str, _: u64) -> Option<String> {
+            if let Some(g) = self.0.get() {
+                g.reset();
+            }
+            Some(trace("DE"))
+        }
+    }
+    let cell = Arc::new(std::sync::OnceLock::new());
+    let g = Arc::new(GeoGate::new(
+        Box::new(Slow(cell.clone())),
+        Box::new(FakeClock::at(100.0)),
+    ));
+    g.set_egress("1.2.3.4", "DE");
+    assert!(v(&g, Some("1.2.3.4"), Some("DE"), true).0);
+    assert!(g.egress_verdict().ok);
+    let _ = cell.set(g.clone());
+    let late = v(&g, Some("1.2.3.4"), Some("DE"), true);
+    assert_eq!((late.0, late.2.as_str()), (false, "network changed"));
+    g.set_egress("1.2.3.4", "DE");
+    assert!(!g.egress_verdict().ok);
 }

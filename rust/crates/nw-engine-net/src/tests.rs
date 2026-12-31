@@ -555,10 +555,13 @@ fn watcher_callback_wakes_the_net_cycle() {
     let h = std::thread::spawn(move || me.watch_loop());
     wait_for(|| fake.wake.lock().is_some());
     assert!(!inner.shared.refresh_now.is_set());
+    inner.shared.geo.set_egress("192.0.2.1", "DE");
     let w = fake.wake.lock().clone();
     if let Some(w) = w {
         w();
     }
+    let seen = inner.shared.geo.egress_verdict();
+    assert_eq!(seen.current_ip, None, "a route change closes the AI gate");
     assert!(inner.shared.refresh_now.is_set());
     inner.shared.stop.set();
     let _ = h.join();

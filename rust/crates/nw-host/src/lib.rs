@@ -45,6 +45,7 @@ pub struct Host {
     threads: Vec<JoinHandle<()>>,
     net: Option<Arc<nw_engine_net::NetEngine>>,
     ai: Option<Arc<nw_engine_ai::AiEngine>>,
+    dns: Option<Arc<nw_engine_dns::DnsEngine>>,
 }
 
 /// Total time `shutdown` waits for threads before detaching them.
@@ -60,6 +61,7 @@ impl Host {
             threads,
             net,
             ai,
+            dns,
             ..
         } = self;
         shared.stop.set();
@@ -77,6 +79,9 @@ impl Host {
             }
             if let Some(a) = ai.and_then(|a| Arc::try_unwrap(a).ok()) {
                 a.join();
+            }
+            if let Some(d) = dns.and_then(|a| Arc::try_unwrap(a).ok()) {
+                d.join();
             }
             let _ = tx.send(());
         });
@@ -138,7 +143,7 @@ fn boot(opts: HostOptions, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Host {
         json!({"pid": std::process::id(), "refresh": nw_core::REFRESH_SECS}),
     );
     let mut handlers: Vec<Arc<dyn CmdHandler>> = Vec::new();
-    let (mut net, mut ai) = (None, None);
+    let (mut net, mut ai, mut dns) = (None, None, None);
     if fake {
         let (f, t) = fake::spawn(inner.clone(), shared.clone());
         threads.push(t);
@@ -157,7 +162,13 @@ fn boot(opts: HostOptions, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Host {
         ));
         handlers.push(n.clone());
         handlers.push(a.clone());
-        (net, ai) = (Some(n), Some(a));
+        let d = Arc::new(nw_engine_dns::spawn_real(
+            &cfg,
+            inner.clone(),
+            shared.clone(),
+        ));
+        handlers.push(d.clone());
+        (net, ai, dns) = (Some(n), Some(a), Some(d));
     }
     // Billing replies come from Electron main, not the sidecar: UI bus.
     let billing = Arc::new(nw_billing::Billing::new(&cfg, out.clone()));
@@ -209,6 +220,7 @@ fn boot(opts: HostOptions, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Host {
         threads,
         net,
         ai,
+        dns,
     }
 }
 

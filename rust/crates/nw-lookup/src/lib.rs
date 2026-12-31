@@ -77,9 +77,20 @@ pub struct UreqHttp {
 
 impl UreqHttp {
     pub fn new() -> Self {
+        Self::with_idle(3)
+    }
+
+    /// Never reuses a connection, so every answer describes the DNS and route
+    /// of this moment.
+    pub fn fresh() -> Self {
+        Self::with_idle(0)
+    }
+
+    fn with_idle(idle: usize) -> Self {
         let cfg = ureq::Agent::config_builder()
             .proxy(None)
             .user_agent(USER_AGENT)
+            .max_idle_connections_per_host(idle)
             .build();
         Self {
             agent: ureq::Agent::new_with_config(cfg),
@@ -646,6 +657,8 @@ impl NetState {
         if !bad(&nip) {
             geo_invalidate = self.ip.as_deref() != Some(nip.as_str()) || c1 != self.code;
             self.ip = Some(nip.clone());
+            // A failed lookup keeps the last country, like the last address.
+            self.code = c1.clone();
             if self.checks_ip.as_deref() != Some(nip.as_str()) {
                 self.checks_ip = Some(nip.clone());
                 run_checks = Some(nip.clone());
@@ -654,7 +667,6 @@ impl NetState {
         if !bad(&nip2) {
             self.ip2 = Some(nip2.clone());
         }
-        self.code = c1.clone();
         self.p1 = l.p1.0.clone();
         self.loss1 = l.p1.1;
 

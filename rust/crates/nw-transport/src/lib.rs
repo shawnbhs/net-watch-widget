@@ -1,7 +1,12 @@
 //! nw-transport: the AI-only HTTPS boundary. Port of `aitransport.py` (129 lines).
 //!
 //! "User-space checks, not a packet-level kill switch. No proxy, redirects,
-//! pooling or IPv6 fallback. DNS still uses OS resolver." (aitransport.py:1-4)
+//! pooling or IPv6 fallback." (aitransport.py:1-4)
+//!
+//! DIVERGENCE (hardening): the OS resolver is never asked. An unblocking DNS
+//! answers AI names with its own proxy, so names are resolved over HTTPS at a
+//! literal address, and each connection proves its own country before a token
+//! is sent on it.
 //!
 //! Hand-rolled HTTP/1.1 over `std::net::TcpStream` + `rustls` so the geo
 //! re-check sits between the TLS handshake and sending the request
@@ -9,10 +14,11 @@
 //! `status == 0`; nothing here panics or echoes the URL, headers or body.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use nw_core::Clock;
@@ -42,7 +48,7 @@ pub const GEO_BLOCKED: &str = "geo_blocked";
 pub const DEFAULT_TIMEOUT_S: f64 = 20.0;
 
 /// Max evidence age in seconds (aitransport.py:43).
-pub const MAX_EVIDENCE_AGE_S: f64 = 5.0;
+pub const MAX_EVIDENCE_AGE_S: f64 = 10.0;
 
 /// http.client `_MAXLINE` / `_MAXHEADERS`.
 const MAX_LINE: usize = 65536;
@@ -140,12 +146,31 @@ fn valid_generation(ev: &Evidence, now: f64) -> Option<u64> {
 
 /// Fresh evidence each call; a panicking provider denies like a Python
 /// exception does (aitransport.py:30-46).
-fn allowed_generation(geo: &dyn GeoEvidenceProvider, clock: &dyn Clock) -> Option<u64> {
-    let ev = catch_unwind(AssertUnwindSafe(|| geo.evidence()))
+fn evidence(geo: &dyn GeoEvidenceProvider) -> Option<Evidence> {
+    catch_unwind(AssertUnwindSafe(|| geo.evidence()))
         .ok()
-        .flatten()?;
+        .flatten()
+}
+
+fn valid_now(ev: &Evidence, clock: &dyn Clock) -> Option<u64> {
     let now = catch_unwind(AssertUnwindSafe(|| clock.now())).ok()?;
-    valid_generation(&ev, now)
+    valid_generation(ev, now)
+}
+
+fn allowed_generation(geo: &dyn GeoEvidenceProvider, clock: &dyn Clock) -> Option<u64> {
+    valid_now(&evidence(geo)?, clock)
+}
+
+/// After the request is sent only a proven bad route ends it. The answer may
+/// hold a rotated login token; dropping it because a check is merely due would
+/// lose the account and protect nothing.
+fn route_lost(geo: &dyn GeoEvidenceProvider, ip: &str) -> bool {
+    evidence(geo).is_none_or(|e| {
+        e.blocked
+            || e.iran
+            || e.cc.eq_ignore_ascii_case("IR")
+            || (e.current_ip != ip && e.current_ip.parse::<Ipv4Addr>().is_ok())
+    })
 }
 
 /// `allowed(generation=None)` (aitransport.py:49-52): evidence valid now and,
@@ -334,17 +359,126 @@ trait Dialer {
     fn dial(&self, host: &'static str, timeout: Duration) -> Result<Box<dyn Stream>, &'static str>;
 }
 
-/// `_connect_ipv4` (aitransport.py:55-71): first IPv4 answer only (each one
-/// re-validated by its type). The caller connects to it and never retries
-/// other A records.
-fn pick_ipv4(addrs: impl IntoIterator<Item = SocketAddr>) -> Result<SocketAddrV4, &'static str> {
-    addrs
-        .into_iter()
-        .find_map(|a| match a {
-            SocketAddr::V4(v4) => Some(v4),
-            SocketAddr::V6(_) => None,
+/// DNS over HTTPS by literal address: the system DNS has no say in it.
+const DOH_SERVERS: [(Ipv4Addr, &str); 2] = [
+    (Ipv4Addr::new(1, 1, 1, 1), "1.1.1.1"),
+    (Ipv4Addr::new(1, 0, 0, 1), "1.0.0.1"),
+];
+const DOH_TIMEOUT: Duration = Duration::from_secs(5);
+const DOH_KEEP: Duration = Duration::from_secs(300);
+static RESOLVED: Mutex<BTreeMap<&str, (Ipv4Addr, Instant)>> = Mutex::new(BTreeMap::new());
+
+fn resolved() -> std::sync::MutexGuard<'static, BTreeMap<&'static str, (Ipv4Addr, Instant)>> {
+    RESOLVED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// First IPv4 answer; the caller never retries other A records. No answer is
+/// an error: there is no fallback to the system DNS.
+fn resolve(host: &'static str) -> Result<Ipv4Addr, &'static str> {
+    if let Some((ip, at)) = resolved().get(host)
+        && at.elapsed() < DOH_KEEP
+    {
+        return Ok(*ip);
+    }
+    let path = format!("/dns-query?name={host}&type=A");
+    let ip = DOH_SERVERS
+        .iter()
+        .find_map(|(addr, name)| {
+            let mut s = connect(*addr, name, DOH_TIMEOUT).ok()?;
+            first_a(&plain_get(&mut s, name, &path, "application/dns-json").ok()?)
         })
-        .ok_or("OSError") // Python: OSError('no IPv4 address')
+        .ok_or("gaierror")?;
+    resolved().insert(host, (ip, Instant::now()));
+    Ok(ip)
+}
+
+fn first_a(r: &Response) -> Option<Ipv4Addr> {
+    let answers = r.json.as_ref().filter(|_| r.status == 200)?.get("Answer")?;
+    answers
+        .as_array()?
+        .iter()
+        .filter(|a| a["type"] == 1)
+        .find_map(|a| a["data"].as_str()?.parse().ok())
+}
+
+/// A GET without credentials that leaves the connection usable.
+fn plain_get(
+    s: &mut (impl Read + Write),
+    host: &str,
+    path: &str,
+    accept: &str,
+) -> Result<Response, &'static str> {
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: {accept}\r\nAccept-Encoding: identity\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).map_err(|e| io_name(&e))?;
+    s.flush().map_err(|e| io_name(&e))?;
+    let mut r = BufReader::new(s);
+    let res = read_response(&mut r, "GET").map_err(|e| match e {
+        Stop::Err(name) => name,
+        Stop::Denied => GEO_BLOCKED,
+    })?;
+    // Bytes nobody asked for would be read as the answer to the real request.
+    if r.buffer().is_empty() {
+        Ok(res)
+    } else {
+        Err("BadStatusLine")
+    }
+}
+
+/// Hosts behind Cloudflare: its edge tells which country a connection came from.
+// The other hosts serve no trace (checked 2026-12-30), see `same_route`. If one
+// of these leaves Cloudflare its requests are refused until it is removed here.
+const TRACED: [&str; 6] = [
+    "api.anthropic.com",
+    "platform.claude.com",
+    "chatgpt.com",
+    "auth.openai.com",
+    "api.kimi.com",
+    "backboard.railway.com",
+];
+
+/// Ask on this very connection which country it leaves from. Split tunnels and
+/// proxies can send one host another way than the geo gate's own checks.
+fn check_route(s: &mut (impl Read + Write), host: &str, cc: &str) -> Result<(), &'static str> {
+    let r = plain_get(s, host, "/cdn-cgi/trace", "*/*")?;
+    let loc = r.raw.lines().find_map(|l| l.strip_prefix("loc="));
+    let same = loc.is_some_and(|l| l.trim().eq_ignore_ascii_case(cc));
+    if r.status == 200 && same && !cc.eq_ignore_ascii_case("IR") {
+        Ok(())
+    } else {
+        Err(GEO_BLOCKED)
+    }
+}
+
+/// Prove the route of a fresh connection before anything secret is written.
+fn prove(
+    s: &mut (impl Read + Write),
+    host: &str,
+    cc: &str,
+    untraced: impl FnOnce() -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    if TRACED.contains(&host) {
+        check_route(s, host, cc)
+    } else {
+        untraced()
+    }
+}
+
+/// For hosts without a trace: a connection that does prove its country must
+/// leave from the same local address, so a split tunnel is caught.
+// ponytail: a proxy app that picks the exit by site name behind one adapter
+// looks the same from here; nothing on this machine can tell.
+fn same_route(local: IpAddr, cc: &str) -> Result<(), &'static str> {
+    let (mut s, name) = DOH_SERVERS
+        .iter()
+        .find_map(|(ip, name)| Some((connect(*ip, name, DOH_TIMEOUT).ok()?, *name)))
+        .ok_or(GEO_BLOCKED)?;
+    check_route(&mut s, name, cc)?;
+    match s.sock.local_addr() {
+        Ok(a) if a.ip() == local => Ok(()),
+        _ => Err(GEO_BLOCKED),
+    }
 }
 
 /// `ssl.create_default_context()` equivalent: webpki roots, TLS 1.2+, hostname
@@ -372,29 +506,43 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, &'static str> {
     .ok_or("SSLError")
 }
 
-/// Real dialer: direct socket (no proxy, env never read), IPv4 only, SNI and
-/// certificate identity = the allowlisted hostname (aitransport.py:74-82).
-struct TlsDialer;
+type Tls = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 
-impl Dialer for TlsDialer {
+/// Direct socket (no proxy, env never read) + TLS handshake; SNI and
+/// certificate identity = `name` (aitransport.py:74-82).
+fn connect(ip: Ipv4Addr, name: &'static str, timeout: Duration) -> Result<Tls, &'static str> {
+    let mut tcp =
+        TcpStream::connect_timeout(&(ip, 443).into(), timeout).map_err(|e| io_name(&e))?;
+    tcp.set_read_timeout(Some(timeout))
+        .map_err(|e| io_name(&e))?;
+    tcp.set_write_timeout(Some(timeout))
+        .map_err(|e| io_name(&e))?;
+    let name = rustls::pki_types::ServerName::try_from(name).map_err(|_| "SSLError")?;
+    let mut tls = rustls::ClientConnection::new(tls_config()?, name).map_err(|_| "SSLError")?;
+    while tls.is_handshaking() {
+        tls.complete_io(&mut tcp).map_err(|e| io_name(&e))?;
+    }
+    Ok(rustls::StreamOwned::new(tls, tcp))
+}
+
+/// Real dialer: IPv4 only, resolved without the system DNS, route proven.
+struct TlsDialer<'a> {
+    geo: &'a dyn GeoEvidenceProvider,
+}
+
+impl Dialer for TlsDialer<'_> {
     fn dial(&self, host: &'static str, timeout: Duration) -> Result<Box<dyn Stream>, &'static str> {
-        let addrs = (host, 443u16).to_socket_addrs().map_err(|_| "gaierror")?;
-        let target = pick_ipv4(addrs)?;
-        let mut tcp = TcpStream::connect_timeout(&SocketAddr::V4(target), timeout)
+        let mut tls = connect(resolve(host)?, host, timeout).inspect_err(|_| {
+            resolved().remove(host);
+        })?;
+        let cc = self.geo.evidence().ok_or(GEO_BLOCKED)?.cc;
+        let local = tls.sock.local_addr().map_err(|e| io_name(&e))?.ip();
+        prove(&mut tls, host, &cc, || same_route(local, &cc))?;
+        // Slice reads so `Checked` gets between-chunk checkpoints.
+        tls.sock
+            .set_read_timeout(Some(timeout.min(READ_SLICE)))
             .map_err(|e| io_name(&e))?;
-        tcp.set_read_timeout(Some(timeout))
-            .map_err(|e| io_name(&e))?;
-        tcp.set_write_timeout(Some(timeout))
-            .map_err(|e| io_name(&e))?;
-        let name = rustls::pki_types::ServerName::try_from(host).map_err(|_| "SSLError")?;
-        let mut tls = rustls::ClientConnection::new(tls_config()?, name).map_err(|_| "SSLError")?;
-        while tls.is_handshaking() {
-            tls.complete_io(&mut tcp).map_err(|e| io_name(&e))?;
-        }
-        // Handshake done: slice reads so `Checked` gets between-chunk checkpoints.
-        tcp.set_read_timeout(Some(timeout.min(READ_SLICE)))
-            .map_err(|e| io_name(&e))?;
-        Ok(Box::new(rustls::StreamOwned::new(tls, tcp)))
+        Ok(Box::new(tls))
     }
 }
 
@@ -593,7 +741,8 @@ fn run(
     geo: &dyn GeoEvidenceProvider,
     clock: &dyn Clock,
 ) -> Result<Response, Stop> {
-    let generation = allowed_generation(geo, clock).ok_or(Stop::Denied)?;
+    let start = evidence(geo).ok_or(Stop::Denied)?;
+    let generation = valid_now(&start, clock).ok_or(Stop::Denied)?;
     let (host, target) = parse_url(c.url)?;
     let request = build_request(c.method, &target, host, c.headers, c.body)?;
     let timeout = Duration::try_from_secs_f64(c.timeout_s)
@@ -612,7 +761,7 @@ fn run(
         .map_err(|e| Stop::Err(io_name(&e)))?;
     stream.flush().map_err(|e| Stop::Err(io_name(&e)))?;
     let revoked = Cell::new(false);
-    let check = || allowed(geo, clock, Some(generation));
+    let check = || !route_lost(geo, &start.ip);
     let guard = Checked {
         inner: RaggedEof(stream),
         check: &check,
@@ -630,8 +779,8 @@ fn run(
 /// Short socket read timeout so a read returns control between chunks.
 const READ_SLICE: Duration = Duration::from_millis(250);
 
-/// Re-checks the geo generation before every read and on every socket
-/// read-timeout slice; enforces the overall deadline. On a change it sets
+/// Re-checks the route before every read and on every socket
+/// read-timeout slice; enforces the overall deadline. On a lost route it sets
 /// `revoked` and fails the read so the caller drops the socket.
 struct Checked<'a, S> {
     inner: S,
@@ -698,7 +847,13 @@ pub fn ai_request(
         body,
         timeout_s,
     };
-    request_with(&TlsDialer, &call, geo, clock)
+    // Look the name up first: `run` must fit between two network observations.
+    if allowed(geo, clock, None)
+        && let Ok((host, _)) = parse_url(url)
+    {
+        let _ = resolve(host);
+    }
+    request_with(&TlsDialer { geo }, &call, geo, clock)
 }
 
 #[cfg(test)]

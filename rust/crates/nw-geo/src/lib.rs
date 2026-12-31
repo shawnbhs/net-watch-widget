@@ -21,13 +21,20 @@ pub use tables::{CNAMES, SUSPECT, TZ_CC};
 /// core.py:2670 `AI_GEO_TTL` — geo verdict cache lifetime (seconds).
 pub const AI_GEO_TTL: f64 = 90.0;
 /// core.py:2754 `REFRESH + 2` — max age of the egress observation (seconds).
-pub const EGRESS_MAX_AGE: f64 = (REFRESH_SECS + 2) as f64;
+/// One wait plus a slow lookup. Route events and the 2 s trace watch revoke sooner.
+pub const EGRESS_MAX_AGE: f64 = (REFRESH_SECS + 7) as f64;
 /// core.py:2769 `_trace_cc(url, timeout=6)`.
 pub const TRACE_TIMEOUT_S: u64 = 6;
 /// core.py:2852 then 2854 — trace endpoints, in fallback order.
 pub const TRACE_URLS: [&str; 2] = [
     "https://www.cloudflare.com/cdn-cgi/trace",
     "https://one.one.one.one/cdn-cgi/trace",
+];
+/// The same trace by literal address. An unblocking DNS (Shecan, Electro) can
+/// answer the names above with its own proxy abroad; it cannot redirect these.
+pub const DIRECT_TRACE_URLS: [&str; 2] = [
+    "https://1.1.1.1/cdn-cgi/trace",
+    "https://1.0.0.1/cdn-cgi/trace",
 ];
 /// core.py:2729 `_GEO_NO_IP` — placeholder values that mean "no IP known".
 pub const GEO_NO_IP: [&str; 4] = ["?", "Error", "", "\u{2026}"];
@@ -280,6 +287,28 @@ pub fn trace_decision(loc: Option<String>, known_cc: Option<&str>) -> (bool, Str
     (true, loc, "ok".into())
 }
 
+/// Final step of an otherwise good verdict: the DNS-independent trace must
+/// name the same country. Unreachable = denied (fail closed).
+pub fn direct_decision(direct: Option<String>, loc: &str) -> (bool, String, String) {
+    match direct {
+        Some(d) if d == loc => (true, d, "ok".into()),
+        Some(d) if d == "IR" => (false, d, "direct route is in Iran".into()),
+        Some(d) if is_cc(&d) => {
+            let why = format!("direct route mismatch {loc}/{d}");
+            (false, d, why)
+        }
+        _ => (
+            false,
+            "?".into(),
+            "1.1.1.1 is unreachable, so the route cannot be checked".into(),
+        ),
+    }
+}
+
+fn fetch_direct(f: &dyn TraceFetch) -> Option<String> {
+    DIRECT_TRACE_URLS.iter().find_map(|u| fetch_trace(f, u))
+}
+
 // ---------------------------------------------------------------- geo gate
 
 #[derive(Debug, Clone)]
@@ -306,6 +335,8 @@ struct Inner {
     egress: Egress,
     latch_blocked: bool,
     latch_reason: String,
+    /// Bumped by `invalidate`: a check that began before it proves nothing.
+    epoch: u64,
 }
 
 /// Verdict handed to the AI transport (core.py:2749-2761 `_ai_egress_verdict`).
@@ -353,6 +384,7 @@ impl GeoGate {
                 egress: Egress::default(),
                 latch_blocked: false,
                 latch_reason: String::new(),
+                epoch: 0,
             }),
             fetch,
             clock,
@@ -363,12 +395,14 @@ impl GeoGate {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// core.py:2734-2738 `ai_set_egress`: record observed route, bump gen.
-    /// Grants nothing by itself.
+    /// core.py:2734-2738 `ai_set_egress`: record observed route. Grants nothing
+    /// by itself. The same route seen again keeps its generation, so a request
+    /// may outlive one network cycle.
     pub fn set_egress(&self, ip: &str, cc: &str) {
         let now = self.clock.now();
         let mut g = self.lock();
-        let next = g.egress.generation.unwrap_or(0) + 1;
+        let same = g.egress.ip.as_deref() == Some(ip) && g.egress.cc.as_deref() == Some(cc);
+        let next = g.egress.generation.unwrap_or(0) + u64::from(!same);
         g.egress = Egress {
             ip: Some(ip.into()),
             cc: Some(cc.into()),
@@ -388,7 +422,7 @@ impl GeoGate {
     }
 
     /// core.py:2749-2761 `_ai_egress_verdict`: ok only if the cached verdict
-    /// is ok AND observation age in [0, REFRESH+2] AND verdict age in [0, 90]
+    /// is ok AND observation age in [0, EGRESS_MAX_AGE] AND verdict age in [0, 90]
     /// AND the verdict's `known_cc` equals the observed cc.
     pub fn egress_verdict(&self) -> EgressEvidence {
         let now = self.clock.now();
@@ -427,9 +461,17 @@ impl GeoGate {
     /// core.py:2783-2790 `geo_invalidate`.
     pub fn invalidate(&self) {
         let mut g = self.lock();
+        g.epoch += 1;
         g.geo.ts = 0.0;
         g.geo.ip = None;
         g.geo.known_cc = None;
+    }
+
+    /// The network under us changed: drop the observation and the verdict.
+    /// Requests in flight are cut and new ones wait for a fresh check.
+    pub fn reset(&self) {
+        self.invalidate();
+        self.revoke_egress();
     }
 
     /// core.py:2812-2825 `_geo_cache_hit`. DIVERGENCE (hardening): a verdict
@@ -453,13 +495,12 @@ impl GeoGate {
     }
 
     fn store(
-        &self,
+        g: &mut Inner,
         now: f64,
         verdict: &(bool, String, String),
         ip: Option<&str>,
         cc: Option<&str>,
     ) {
-        let mut g = self.lock();
         g.geo = GeoCache {
             ts: now,
             ok: verdict.0,
@@ -472,7 +513,8 @@ impl GeoGate {
 
     /// core.py:2828-2877 `geo_verdict` -> `(ok, cc, why)`. FAIL CLOSED.
     /// Order: free local block (always) -> cache (unless `force`) ->
-    /// www.cloudflare.com trace, falling back to one.one.one.one. Every
+    /// www.cloudflare.com trace, falling back to one.one.one.one -> the same
+    /// trace by literal address (DNS cannot redirect it) must agree. Every
     /// computed outcome is recorded; a cache hit is returned as-is.
     pub fn verdict(
         &self,
@@ -483,16 +525,24 @@ impl GeoGate {
         let now = self.clock.now();
         if let Some((cc, why)) = geo_local_block(known_ip, known_cc) {
             let v = (false, cc.to_string(), why.to_string());
-            self.store(now, &v, known_ip, known_cc);
+            Self::store(&mut self.lock(), now, &v, known_ip, known_cc);
             return v;
         }
         if !force && let Some(hit) = self.cache_hit(known_ip, known_cc, now) {
             return hit;
         }
+        let epoch = self.lock().epoch;
         let loc = fetch_trace(&*self.fetch, TRACE_URLS[0])
             .or_else(|| fetch_trace(&*self.fetch, TRACE_URLS[1]));
-        let v = trace_decision(loc, known_cc);
-        self.store(now, &v, known_ip, known_cc);
+        let mut v = trace_decision(loc, known_cc);
+        if v.0 {
+            v = direct_decision(fetch_direct(&*self.fetch), &v.1);
+        }
+        let mut g = self.lock();
+        if g.epoch != epoch {
+            return (false, "?".into(), "network changed".into());
+        }
+        Self::store(&mut g, now, &v, known_ip, known_cc);
         v
     }
 }
@@ -506,9 +556,14 @@ pub const TRACE_WATCH_INTERVAL: Duration = Duration::from_secs(2);
 /// it differs from `last` or is `IR` (caller revokes first, then notifies).
 /// Fetch failure / invalid cc = `None` and `last` untouched (fail closed:
 /// the trace alone never grants anything). First sample is a baseline.
-fn trace_watch_step(f: &dyn TraceFetch, last: &mut Option<String>) -> Option<String> {
-    let cc = fetch_trace(f, TRACE_URLS[0])
-        .or_else(|| fetch_trace(f, TRACE_URLS[1]))
+fn trace_watch_step(
+    f: &dyn TraceFetch,
+    urls: &[&str],
+    last: &mut Option<String>,
+) -> Option<String> {
+    let cc = urls
+        .iter()
+        .find_map(|u| fetch_trace(f, u))
         .filter(|c| is_cc(c))?;
     let changed = last.as_deref().is_some_and(|l| l != cc);
     let fire = changed || cc == "IR";
@@ -519,14 +574,16 @@ fn trace_watch_step(f: &dyn TraceFetch, last: &mut Option<String>) -> Option<Str
 fn run_trace_watch(
     gate: &GeoGate,
     fetch: &dyn TraceFetch,
+    urls: &[&str],
     stop: &(dyn Fn() -> bool + Send + Sync),
     on_change: &(dyn Fn(&str) + Send + Sync),
     interval: Duration,
 ) {
     let mut last = None;
     while !stop() {
-        if let Some(cc) = trace_watch_step(fetch, &mut last) {
-            gate.revoke_egress();
+        if let Some(cc) = trace_watch_step(fetch, urls, &mut last) {
+            // The cached verdict is about the old route too.
+            gate.reset();
             on_change(&cc);
         }
         let mut waited = Duration::ZERO;
@@ -539,8 +596,11 @@ fn run_trace_watch(
 }
 
 /// C-TRACE: every 2 s read the Cloudflare trace `loc`; on country change or
-/// `IR` call `gate.revoke_egress()` FIRST, then `on_change(cc)`. `None` if
+/// `IR` call `gate.reset()` FIRST, then `on_change(cc)`. `None` if
 /// the thread cannot be spawned.
+///
+/// The traces by name and by address are watched side by side: either one can
+/// revoke, and a blocked address never delays or hides the named one.
 pub fn spawn_trace_watch(
     gate: Arc<GeoGate>,
     fetch: Box<dyn TraceFetch>,
@@ -549,7 +609,22 @@ pub fn spawn_trace_watch(
 ) -> Option<JoinHandle<()>> {
     std::thread::Builder::new()
         .name("nw-trace-watch".into())
-        .spawn(move || run_trace_watch(&gate, &*fetch, &*stop, &*on_change, TRACE_WATCH_INTERVAL))
+        .spawn(move || {
+            let watch = |urls: &[&str]| {
+                run_trace_watch(
+                    &gate,
+                    &*fetch,
+                    urls,
+                    &*stop,
+                    &*on_change,
+                    TRACE_WATCH_INTERVAL,
+                )
+            };
+            std::thread::scope(|s| {
+                s.spawn(|| watch(&DIRECT_TRACE_URLS));
+                watch(&TRACE_URLS);
+            });
+        })
         .ok()
 }
 

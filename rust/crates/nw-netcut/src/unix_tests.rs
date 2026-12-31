@@ -148,14 +148,14 @@ fn pkexec_fallback_and_restore() {
         n.runner
             .log()
             .iter()
-            .any(|c| c == "/usr/bin/pkexec /bin/sh -c ip link set eth0 down")
+            .any(|c| c == "/usr/bin/pkexec /bin/sh -c r=0; ip link set eth0 down || r=1; exit $r")
     );
     assert_eq!(n.restore().msg, "up");
     assert!(
         n.runner
             .log()
             .iter()
-            .any(|c| c.ends_with("ip link set eth0 up"))
+            .any(|c| c.contains("ip link set eth0 up "))
     );
 }
 
@@ -200,7 +200,7 @@ fn ifname_validation_blocks_injection() {
     assert!(!valid_ifname("eth0; reboot"));
     assert_eq!(
         ip_link_script(&["a b".into(), "eth0".into()], true),
-        "ip link set eth0 up"
+        "r=0; ip link set eth0 up || r=1; exit $r"
     );
 }
 
@@ -248,6 +248,21 @@ fn mac_cut_single_prompt_and_restore() {
     );
     assert_eq!(n.restore().msg, "up");
     assert!(n.runner.log().last().unwrap().contains("'Ethernet' on"));
+}
+
+/// A service that did not come back must not be reported as up.
+#[test]
+fn a_failed_restore_keeps_the_state() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = FR::new();
+    r.all = ALL.into();
+    r.ports = PORTS.into();
+    r.elev_rc = 1;
+    let n = UnixNetCut::new(&cfg(d.path()), r, Platform::MacOs, sysnet(d.path(), &[]));
+    save_state(&n.state_file, &["Wi-Fi".into(), "Gone".into()], 1.0 as _);
+    assert_eq!(n.restore(), outcome(false, "restore failed"));
+    assert!(!load_state(&n.state_file).is_empty());
+    assert!(!n.runner.log().last().unwrap().contains("Gone"));
 }
 
 #[test]

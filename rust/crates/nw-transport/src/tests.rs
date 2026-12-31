@@ -314,7 +314,7 @@ fn observation_older_than_network_cycle_denied() {
         send(
             &d,
             &geo(Some(Evidence {
-                ts: NOW - 6.0,
+                ts: NOW - 11.0,
                 ..verdict()
             })),
             USAGE,
@@ -337,19 +337,113 @@ fn redirect_not_followed() {
     assert_eq!(d.dial_count(), 1);
 }
 
-/// ai_transport_regression.py:115 test_ipv4_only_resolution: first A record only,
-/// IPv6 answers skipped, no IPv4 -> OSError.
+/// ai_transport_regression.py:115 test_ipv4_only_resolution: first A record
+/// only, other record types skipped, no IPv4 or an error status -> nothing.
 #[test]
 fn ipv4_only_resolution() {
-    let v6: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
-    let a: SocketAddr = "203.0.113.9:443".parse().unwrap();
-    let b: SocketAddr = "203.0.113.10:443".parse().unwrap();
-    assert_eq!(
-        pick_ipv4([v6, a, b]),
-        Ok("203.0.113.9:443".parse().unwrap())
-    );
-    assert_eq!(pick_ipv4([v6]), Err("OSError"));
-    assert_eq!(pick_ipv4([]), Err("OSError"));
+    let answer = |status: u16, rows: serde_json::Value| Response {
+        status,
+        json: Some(serde_json::json!({ "Answer": rows })),
+        raw: String::new(),
+        headers: Vec::new(),
+    };
+    let rows = serde_json::json!([
+        {"type": 5, "data": "edge.example."},
+        {"type": 28, "data": "2001:db8::1"},
+        {"type": 1, "data": "203.0.113.9"},
+        {"type": 1, "data": "203.0.113.10"}
+    ]);
+    let first = "203.0.113.9".parse().unwrap();
+    assert_eq!(first_a(&answer(200, rows.clone())), Some(first));
+    assert_eq!(first_a(&answer(500, rows)), None);
+    assert_eq!(first_a(&answer(200, serde_json::json!([]))), None);
+    assert_eq!(first_a(&Response::denied()), None);
+}
+
+/// The connection itself must leave from the verified country.
+#[test]
+fn route_is_proven_on_the_connection() {
+    let route = |reply: &str, cc: &str| {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let mut s = FakeStream {
+            input: io::Cursor::new(reply.as_bytes().to_vec()),
+            sent: sent.clone(),
+            ragged: false,
+        };
+        let r = check_route(&mut s, "chatgpt.com", cc);
+        let sent = String::from_utf8(sent.lock().unwrap().clone()).unwrap();
+        assert!(sent.starts_with("GET /cdn-cgi/trace HTTP/1.1\r\nHost: chatgpt.com\r\n"));
+        assert!(!sent.to_lowercase().contains("authorization"));
+        r
+    };
+    let reply = |status: &str, body: &str| {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let blocked = Err(GEO_BLOCKED);
+    assert_eq!(route(&reply("200 OK", "fl=1\nloc=DE\n"), "DE"), Ok(()));
+    assert_eq!(route(&reply("200 OK", "fl=1\nloc=IR\n"), "DE"), blocked);
+    assert_eq!(route(&reply("200 OK", "fl=1\nloc=IR\n"), "IR"), blocked);
+    assert_eq!(route(&reply("200 OK", "fl=1\nloc=NL\n"), "DE"), blocked);
+    assert_eq!(route(&reply("200 OK", "fl=1\n"), "DE"), blocked);
+    assert_eq!(route(&reply("403 Forbidden", "loc=DE\n"), "DE"), blocked);
+    assert!(route("", "DE").is_err());
+    let extra = reply("200 OK", "loc=DE\n") + "HTTP/1.1 200 OK\r\n\r\n";
+    assert!(route(&extra, "DE").is_err());
+    assert!(TRACED.iter().all(|h| HOSTS.contains(h)));
+}
+
+/// Every allowed host is proven one way or the other.
+#[test]
+fn every_host_is_proven_before_use() {
+    for host in HOSTS {
+        let asked = Cell::new(false);
+        let body = b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nloc=IR\n";
+        let mut s = FakeStream {
+            input: io::Cursor::new(body.to_vec()),
+            sent: Arc::default(),
+            ragged: false,
+        };
+        let r = prove(&mut s, host, "DE", || {
+            asked.set(true);
+            Err(GEO_BLOCKED)
+        });
+        assert_eq!(r, Err(GEO_BLOCKED), "{host}");
+        assert_ne!(asked.get(), TRACED.contains(&host), "{host}");
+    }
+}
+
+/// Real network, no credentials: names resolve without the system DNS and a
+/// wrong country is refused. `NW_LIVE_CC` = the current exit country.
+#[test]
+#[ignore = "real network"]
+fn live_route_check() {
+    let cc = std::env::var("NW_LIVE_CC").expect("NW_LIVE_CC");
+    let call = |host: &str, cc: &str| {
+        let ev = Evidence {
+            cc: cc.into(),
+            ..verdict()
+        };
+        let url = format!("https://{host}/nw-live-check");
+        ai_request(
+            "GET",
+            &url,
+            &[],
+            None,
+            20.0,
+            &geo(Some(ev)),
+            &FixedClock(NOW),
+        )
+    };
+    for host in HOSTS {
+        let began = Instant::now();
+        let (good, bad) = (call(host, &cc), call(host, "ZZ"));
+        println!("{host} {} {:?} {:?}", good.status, bad, began.elapsed());
+        assert!(good.status > 0, "{host}: {}", good.raw);
+        assert!(bad.is_denied(), "{host}");
+    }
 }
 
 /// ai_transport_regression.py:279 test_tls_identity_pinned_to_original_hostname:
@@ -519,7 +613,7 @@ fn evidence_validity_table() {
         (
             "stale",
             Evidence {
-                ts: NOW - 5.001,
+                ts: NOW - 10.001,
                 ..verdict()
             },
         ),
@@ -554,7 +648,7 @@ fn evidence_validity_table() {
         (
             "age 5",
             Evidence {
-                ts: NOW - 5.0,
+                ts: NOW - 10.0,
                 ..verdict()
             },
         ),
@@ -952,14 +1046,14 @@ impl Dialer for ChunkDialer {
     }
 }
 
-fn chunk_run(flip: bool, stall: bool, timeout_s: f64) -> (Response, bool) {
+fn chunk_run(change: Option<fn(&mut Evidence)>) -> (Response, bool) {
     let shared = Arc::new(Mutex::new(Some(verdict())));
     let s2 = shared.clone();
     let dropped = Arc::new(Mutex::new(false));
-    let after: Option<Box<dyn Fn() + Send + Sync>> = flip.then(|| {
+    let after: Option<Box<dyn Fn() + Send + Sync>> = change.map(|change| {
         Box::new(move || {
             let mut ev = verdict();
-            ev.r#gen = 2;
+            change(&mut ev);
             *s2.lock().unwrap() = Some(ev);
         }) as Box<dyn Fn() + Send + Sync>
     });
@@ -970,7 +1064,7 @@ fn chunk_run(flip: bool, stall: bool, timeout_s: f64) -> (Response, bool) {
         ],
         reads: 0,
         after_first: after,
-        stall,
+        stall: false,
         dropped: dropped.clone(),
     })));
     let call = Call {
@@ -978,7 +1072,7 @@ fn chunk_run(flip: bool, stall: bool, timeout_s: f64) -> (Response, bool) {
         url: USAGE,
         headers: &[],
         body: None,
-        timeout_s,
+        timeout_s: 1.0,
     };
     let r = request_with(&d, &call, &ArcGeo(shared), &FixedClock(NOW));
     let was_dropped = *dropped.lock().unwrap();
@@ -986,15 +1080,36 @@ fn chunk_run(flip: bool, stall: bool, timeout_s: f64) -> (Response, bool) {
 }
 
 #[test]
-fn generation_flip_between_chunks_denies_and_drops_socket() {
-    let (r, dropped) = chunk_run(true, false, 1.0);
-    assert!(r.is_denied(), "{r:?}");
-    assert!(dropped);
+fn a_lost_route_between_chunks_denies_and_drops_socket() {
+    let lost: [fn(&mut Evidence); 4] = [
+        |e| e.iran = true,
+        |e| e.blocked = true,
+        |e| e.cc = "IR".into(),
+        |e| e.current_ip = "203.0.113.9".into(),
+    ];
+    for change in lost {
+        let (r, dropped) = chunk_run(Some(change));
+        assert!(r.is_denied(), "{r:?}");
+        assert!(dropped);
+    }
+}
+
+/// The answer to a token refresh must survive a check that is merely due.
+#[test]
+fn an_answer_survives_a_new_or_missing_observation() {
+    let due: [fn(&mut Evidence); 3] = [
+        |e| e.r#gen = 2,
+        |e| (e.ok, e.current_ip) = (false, String::new()),
+        |e| (e.ok, e.current_ip) = (false, "Error".into()),
+    ];
+    for change in due {
+        assert_eq!(chunk_run(Some(change)).0.status, 200);
+    }
 }
 
 #[test]
 fn stable_generation_across_chunks_succeeds() {
-    let (r, _) = chunk_run(false, false, 1.0);
+    let (r, _) = chunk_run(None);
     assert_eq!(r.status, 200);
 }
 

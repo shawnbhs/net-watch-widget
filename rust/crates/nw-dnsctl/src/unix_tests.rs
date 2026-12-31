@@ -425,6 +425,8 @@ mod shell {
         }
     }
 
+    // needs `timeout` and bash's /dev/udp; macOS has no `timeout`
+    #[cfg(target_os = "linux")]
     #[test]
     fn linux_probe_speaks_real_dns() {
         for (answers, want) in [(1u8, true), (0, false)] {
